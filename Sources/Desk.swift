@@ -1,9 +1,10 @@
 import AppKit
+import ApplicationServices
 
 enum Scene { case home, enter, opening, showing, dialing, waiting, consent, live }
 enum Action: Equatable {
     case host, join, connect, allow, clear, stop, toggleMode, control, permissions, reveal
-    case place(DesktopSide)
+    case place(DesktopSide), background
 }
 struct ReceiverDisplay: Equatable {
     let id: CGDirectDisplayID
@@ -38,7 +39,7 @@ private final class DeskButton: NSButton {
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         switch spec.action {
-        case .allow, .control, .place: return false
+        case .allow, .control, .place, .background: return false
         default: return true
         }
     }
@@ -51,8 +52,19 @@ class Desk: NSView {
     static let size = NSSize(width: 900, height: 570)
     static let canvas = NSRect(x:36,y:159,width:828,height:306)
     private static let sideKey = "desktopSide"
+    private static let backgroundKey = "senderBackgroundEnabled"
     private let defaults: UserDefaults
     private(set) var desktopSide: DesktopSide
+    private(set) var backgroundEnabled = false
+    private enum Setup { case confirming, openingSettings, inSettings }
+    private var setup: Setup? {
+        didSet { desktop?.configuring = setup != nil }
+    }
+    private var backgroundAlert: NSAlert?
+    var backgroundPermission: Bool { AXIsProcessTrusted() }
+    var senderOptions: Bool {
+        mode == .desktop && role == .sender && (scene == .enter || scene == .live)
+    }
     var scene = Scene.home { didSet { refreshControls() } }
     var mode = Mode.desktop { didSet { refreshControls() } }
     private(set) var desktop: DesktopControl?
@@ -120,8 +132,18 @@ class Desk: NSView {
             }
         }
         let missing = receiverSetup && !hasPermission
-        guard !permissionOnly || missing != needsPermission else { return }
+        let requested = senderOptions && defaults.bool(forKey: Desk.backgroundKey)
+        let enabled = requested && backgroundPermission
+        if requested && !enabled {
+            defaults.set(false, forKey: Desk.backgroundKey)
+            issue = "辅助功能权限不可用，后台与快捷键已关闭。重新授权后请手动开启。"
+        }
+        guard !permissionOnly || missing != needsPermission || enabled != backgroundEnabled else { return }
         needsPermission = missing
+        if enabled != backgroundEnabled {
+            backgroundEnabled = enabled
+            desktop?.setBackgroundEnabled(enabled)
+        }
         needsDisplay = true
         guard let window else { return }
         for control in subviews.compactMap({ $0 as? DeskButton }) { control.removeFromSuperview() }
@@ -145,20 +167,71 @@ class Desk: NSView {
         act(button.spec.action)
     }
     func regainedFocus() {
-        guard receiverSetup else { return }
+        guard receiverSetup || senderOptions else { return }
+        if setup == .inSettings && foreground {
+            setup = nil
+            issue = backgroundPermission ? "辅助功能已授权。请再点击「开启后台与快捷键」确认。"
+                                         : "尚未获得辅助功能权限。你仍可使用前台控制。"
+        }
         refreshControls(permissionOnly: true)
         needsDisplay = true // Reveal the code again after returning from Settings.
+    }
+    func confirmBackground(trusted: Bool, reply: @escaping (Bool) -> Void) {
+        guard let window else { return reply(false) }
+        let alert = NSAlert()
+        alert.messageText = trusted ? "开启后台与快捷键？" : "需要在 A 端授予辅助功能权限"
+        alert.informativeText = "双方确认连接后，仅当指针移到 B 时，TwinDesk 才会从 A 的其他应用接管键鼠，将输入和快捷键发给 B。按 Esc 返回 A 即停止转发。A 会记住此选择。"
+            + (trusted ? "" : "\n\n请在辅助功能列表中开启 TwinDesk Lab。若列表里没有，请点「＋」添加「应用程序」中的 TwinDesk Lab。返回后再点「开启后台与快捷键」确认。")
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: trusted ? "确认开启" : "打开辅助功能设置")
+        backgroundAlert = alert
+        alert.beginSheetModal(for: window) { [weak self] result in
+            self?.backgroundAlert = nil
+            reply(result == .alertSecondButtonReturn)
+        }
+    }
+    func openBackgroundSettings() -> Bool {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        else { return false }
+        return NSWorkspace.shared.open(url)
+    }
+    private func toggleBackground() {
+        guard senderOptions, setup == nil else { return }
+        if backgroundEnabled {
+            defaults.set(false, forKey: Desk.backgroundKey)
+            return refreshControls()
+        }
+        let trusted = backgroundPermission
+        setup = .confirming
+        confirmBackground(trusted: trusted) { [weak self] accepted in
+            guard let self, self.setup == .confirming, self.senderOptions else { return }
+            if accepted && !trusted {
+                // The sheet itself can also trigger a focus change. Resume
+                // switching only after a separate trip to Settings and back.
+                self.setup = .openingSettings
+                if self.openBackgroundSettings() { return }
+                self.issue = "请手动打开「系统设置 → 隐私与安全性 → 辅助功能」。"
+            } else if accepted {
+                if self.backgroundPermission { self.defaults.set(true, forKey: Desk.backgroundKey) }
+                else { self.issue = "辅助功能权限已关闭，请重新授权后再开启。" }
+            }
+            self.refreshControls()
+            self.setup = nil
+        }
     }
     var buttons: [Button] {
         func b(_ x: Int,_ y: Int,_ w: Int,_ txt: String,_ action: Action,_ primary: Bool = false) -> Button {
             Button(rect:NSRect(x:x,y:y,width:w,height:42),name:txt,action:action,primary:primary)
         }
         func placement(at y: Int) -> [Button] {
-            guard mode == .desktop, role == .sender else { return [] }
-            return [Button(rect: NSRect(x:330,y:y,width:114,height:32), name:"B 在左侧",
+            guard senderOptions else { return [] }
+            return [Button(rect: NSRect(x:216,y:y,width:114,height:32), name:"B 在左侧",
                            action:.place(.left), primary:desktopSide == .left),
-                    Button(rect: NSRect(x:456,y:y,width:114,height:32), name:"B 在右侧",
-                           action:.place(.right), primary:desktopSide == .right)]
+                    Button(rect: NSRect(x:342,y:y,width:114,height:32), name:"B 在右侧",
+                           action:.place(.right), primary:desktopSide == .right),
+                    Button(rect: NSRect(x:480,y:y,width:204,height:32),
+                           name:backgroundEnabled ? "关闭后台与快捷键" : "开启后台与快捷键",
+                           action:.background, primary:backgroundEnabled)]
         }
         switch scene {
         case .home:
@@ -193,6 +266,8 @@ class Desk: NSView {
         s?.update = { _ in }
         desktop?.stop()
         desktop = nil
+        setup = nil
+        if let backgroundAlert { window?.endSheet(backgroundAlert.window, returnCode: .abort) }
         s?.stop()
         scene = .home
         surface = Surface()
@@ -205,6 +280,11 @@ class Desk: NSView {
         needsDisplay = true
     }
     func lostFocus() {
+        if setup != nil {
+            if setup == .openingSettings { setup = .inSettings }
+            if scene == .enter { needsDisplay = true }
+            return
+        }
         if desktop != nil { return }
         if receiverSetup { needsDisplay = true; return }
         if scene != .home { end("窗口已离开前台，测试已停止") }
@@ -260,7 +340,7 @@ class Desk: NSView {
             code.removeAll()
             scene = .live
             if mode == .desktop, let session {
-                let control = DesktopControl(session: session, side: desktopSide)
+                let control = DesktopControl(session: session, side: desktopSide, backgroundEnabled: backgroundEnabled)
                 control.changed = { [weak self, weak control] in
                     self?.issue = control?.hint ?? ""
                     self?.needsDisplay = true
@@ -279,6 +359,7 @@ class Desk: NSView {
         needsDisplay = true
     }
     func act(_ a: Action) {
+        guard setup == nil || a == .stop else { return }
         guard foreground || (scene == .home && mode == .desktop && a == .host) ||
               a == .toggleMode || a == .stop else {
             issue = "请先激活 TwinDesk 窗口，再点击操作"
@@ -290,6 +371,7 @@ class Desk: NSView {
         case (.home,.toggleMode): mode = mode == .desktop ? .window : .desktop
         case (.home,.host): open(.receiver)
         case (.home,.join): role = .sender; scene = .enter; code.removeAll()
+        case (.enter,.background), (.live,.background): toggleBackground()
         case (.enter,.place(let side)), (.live,.place(let side)):
             guard mode == .desktop, role == .sender, desktopSide != side else { return }
             desktopSide = side
@@ -389,7 +471,7 @@ class Desk: NSView {
         }
     }
     override func keyDown(with e: NSEvent) {
-        guard foreground else { return }
+        guard foreground, setup == nil else { return }
         if e.keyCode == 53 { end(); return }
         guard !e.isARepeat, e.modifierFlags.intersection([.command,.control,.option,.function]).isEmpty else { return }
         guard let chars = e.characters, chars.utf8.count == 1, let byte = chars.utf8.first else {

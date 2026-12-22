@@ -1,6 +1,6 @@
 // Loopback only. The test stops at decoded frames, without any system input.
-import Foundation
-import CoreGraphics
+import AppKit
+import Carbon.HIToolbox
 import Darwin
 
 @main
@@ -21,13 +21,51 @@ struct DesktopLinkTests {
         return frames
     }
 
-    static let samples: [Frame] = crossing(.right) + crossing(.left) + [
+    static let initial: [Frame] = crossing(.right) + crossing(.left) + [
         .desktop(.move(0, 480)), .desktop(.button(0, true, 1)),
         .desktop(.move(1439, 899)), .desktop(.button(0, false, 1)),
         .desktop(.scroll(-36, 11)), .desktop(.modifiers(8)),
         .desktop(.key(0, true, false, 8)), .desktop(.key(0, false, false, 8)),
         .desktop(.modifiers(0)), .leave, .desktop(.move(0, 0)), .leave
     ]
+
+    // Simulate one movement per tick, interleaving complete shortcuts. These
+    // NSEvents are consumed in memory by DesktopStream, never posted to macOS.
+    static func motion() -> [[Frame]] {
+        let shortcuts: [(Int, NSEvent.ModifierFlags)] = [
+            (kVK_Tab, .command), (kVK_ANSI_C, .command), (kVK_Space, .command),
+            (kVK_LeftArrow, .control), (kVK_RightArrow, .control)
+        ]
+        var stream = DesktopStream(size: CGSize(width: 1440, height: 900), verticalFraction: 0, now: 0)
+        var ticks = [stream.begin([])]
+        for i in 1...60 {
+            let now = Double(i) / 120
+            var frames = stream.move(dx: 8, dy: 3, now: now)
+            precondition(frames == [.desktop(.move(UInt16(20 + 8 * i), UInt16(3 * i)))])
+            if i % 10 == 0 && i / 10 <= shortcuts.count {
+                let (code, flags) = shortcuts[i / 10 - 1]
+                let key = UInt16(code)
+                let bits: UInt8 = flags == .command ? 8 : 2
+                func event(_ type: NSEvent.EventType, _ key: UInt16, _ flags: NSEvent.ModifierFlags) -> [Frame] {
+                    let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: now,
+                        windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                        isARepeat: false, keyCode: key)!
+                    return stream.handle(e, now: now)
+                }
+                var chord = event(.keyDown, key, flags)
+                if code != kVK_Tab { chord += event(.keyUp, key, flags) } // AppKit may omit Cmd-Tab's key-up.
+                chord += event(.flagsChanged, UInt16(flags == .command ? kVK_Command : kVK_Control), [])
+                precondition(chord == [.desktop(.modifiers(bits)), .desktop(.key(key, true, false, bits)),
+                                       .desktop(.key(key, false, false, bits)), .desktop(.modifiers(0))])
+                frames += chord
+            }
+            ticks.append(frames)
+        }
+        let end = stream.move(dx: -520, dy: 0, now: 0.51)
+        precondition(end == [.leave])
+        ticks.append(end + crossing(.left))
+        return ticks
+    }
 
     static func fail(_ message: String) -> Never {
         print("FAIL: desktop link: " + message)
@@ -56,6 +94,9 @@ struct DesktopLinkTests {
         let a = Session(route: route, role: .sender, mode: sender)
         let b = Session(route: route, role: .receiver, mode: receiver)
         let size = CGSize(width: 1440, height: 900)
+        let ticks = sender == receiver ? motion() : []
+        let samples = initial + ticks.flatMap { $0 }
+        var sent = [TimeInterval](), delays = [TimeInterval]()
         var paired = false, approved = false
         var index = 0, closed = 0
 
@@ -70,7 +111,16 @@ struct DesktopLinkTests {
             case .pairing: paired = true
             case .active:
                 guard approved, a.desktopSize == size else { fail("unexpected activation or size") }
-                for frame in samples { a.send(frame) }
+                for frame in initial { a.send(frame) }
+                let start = DispatchTime.now()
+                for (i, frames) in ticks.enumerated() {
+                    DispatchQueue.main.asyncAfter(deadline: start + Double(i) / 120) {
+                        for frame in frames {
+                            sent.append(ProcessInfo.processInfo.systemUptime)
+                            a.send(frame)
+                        }
+                    }
+                }
             case .closed(let reason): didClose(reason)
             default: fail("unexpected sender update")
             }
@@ -92,8 +142,20 @@ struct DesktopLinkTests {
                 guard approved, b.desktopSize == size else { fail("receiver activated early") }
             case .display(let frame):
                 guard approved, index < samples.count, frame == samples[index] else { fail("unexpected input") }
+                // Exclude the entry sample, shortcuts and subsequent re-entry.
+                let offset = index - initial.count
+                if offset > 0, delays.count < 60, case .desktop(.move) = frame {
+                    delays.append((ProcessInfo.processInfo.systemUptime - sent[offset]) * 1000)
+                }
                 index += 1
-                if index == samples.count { a.stop() }
+                if index == samples.count {
+                    precondition(delays.count == 60)
+                    delays.sort()
+                    print("PASS: 60 moves at 120 Hz, Cmd-Tab/C/Space, Ctrl-arrows and re-entry")
+                    // Nearest ranks for 60 samples are 30 and 57. No timing thresholds.
+                    print(String(format: "Loopback send to decode p50 %.3f ms, p95 %.3f ms", delays[29], delays[56]))
+                    a.stop()
+                }
             case .closed(let reason): didClose(reason)
             default: fail("unexpected receiver update")
             }

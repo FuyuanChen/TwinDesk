@@ -17,9 +17,16 @@ final class DesktopControl: NSObject {
     var canStopWithShortcut: Bool { hotKey != nil }
     var changed: () -> Void = {}
 
-    init(session: Session, side: DesktopSide) {
+    var configuring: Bool {
+        get { capture?.configuring ?? false }
+        set { capture?.configuring = newValue }
+    }
+
+    init(session: Session, side: DesktopSide, backgroundEnabled: Bool) {
         self.session = session
-        if session.role == .sender { capture = DesktopCapture(session: session, side: side) }
+        if session.role == .sender {
+            capture = DesktopCapture(session: session, side: side, backgroundEnabled: backgroundEnabled)
+        }
     }
 
     func start() {
@@ -34,8 +41,8 @@ final class DesktopControl: NSObject {
         updateStatus(false)
         if let source = capture {
             source.changed = { [weak self] active in self?.updateStatus(active) }
-            source.activationFailed = { [weak self] in
-                self?.hint = "未能切换控制窗口，请退出全屏应用后点击「立即控制 Mac B」"
+            source.activationFailed = { [weak self] message in
+                self?.hint = message
                 self?.changed()
             }
             source.start()
@@ -59,8 +66,9 @@ final class DesktopControl: NSObject {
     }
 
     func enter() { capture?.enter() }
+    func setBackgroundEnabled(_ enabled: Bool) { capture?.setBackgroundEnabled(enabled) }
     func setSide(_ side: DesktopSide) { capture?.setSide(side) }
-    func resignFocus() { capture?.leave(restore: false) }
+    func resignFocus() { capture?.resignFocus() }
     func displaysChanged() { capture?.displaysChanged() }
 
     func receive(_ frame: Frame) {
@@ -78,7 +86,7 @@ final class DesktopControl: NSObject {
 
     @objc private func end() { session.stop("已结束桌面控制") }
 
-    // Reserve only Control-Option-Command-period, never observe other apps' keys.
+    // Keep the emergency shortcut available even when the pointer is local.
     private func installShortcut() {
         var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let callback: EventHandlerUPP = { _, event, context in

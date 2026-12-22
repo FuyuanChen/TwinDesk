@@ -69,5 +69,20 @@ struct DesktopOutputTests {
         precondition(events.last?.type == .mouseMoved && events.last?.flags == [])
         precondition(events.last?.getIntegerValueField(.mouseEventDeltaX) == 0)
         print("PASS: desktop modifiers, repeat, held-input release, clean re-entry")
+
+        // Verify only event construction on B, independent of whether the OS
+        // lets A receive the original shortcut. The sink stays in memory.
+        let chords: [(UInt8, CGEventFlags, Int64)] = [(2, .maskControl, 59), (8, .maskCommand, 55)]
+        for (bits, flags, key) in chords {
+            events.removeAll()
+            precondition(output.apply(.modifiers(bits)))
+            precondition(output.apply(.key(48, true, false, bits)))
+            precondition(output.apply(.key(48, false, false, bits)))
+            precondition(output.apply(.modifiers(0)))
+            precondition(events.map(\.type) == [.flagsChanged, .keyDown, .keyUp, .flagsChanged])
+            precondition(events.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [key, 48, 48, key])
+            precondition(events.map(\.flags) == [flags, flags, flags, []])
+        }
+        print("PASS: synthetic Control-Tab and Command-Tab event order and release in memory")
     }
 }

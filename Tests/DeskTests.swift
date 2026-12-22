@@ -5,6 +5,20 @@ final class TestDesk: Desk {
     var cursor = NSPoint(x:200,y:250)
     var active = true
     var granted = false
+    var trusted = false
+    var prompt: ((Bool) -> Void)?
+    var settingsOpened = false
+    override var backgroundPermission: Bool { trusted }
+    override func confirmBackground(trusted: Bool, reply: @escaping (Bool) -> Void) {
+        precondition(self.trusted == trusted)
+        prompt = reply
+    }
+    override func openBackgroundSettings() -> Bool { settingsOpened = true; return true }
+    func answer(_ accepted: Bool) {
+        let reply = prompt!
+        prompt = nil
+        reply(accepted)
+    }
     var simulatedDisplay = ReceiverDisplay(id: 1, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), rotation: 0)
     override var mainDisplay: ReceiverDisplay { simulatedDisplay }
     override var hasPermission: Bool { granted }
@@ -33,6 +47,7 @@ struct DeskTests {
         DispatchQueue.main.async {
             precondition(a.mode == .desktop && b.mode == .desktop)
             sideTest()
+            backgroundTest()
             displayTest()
             let usb = CableRoute.loopback(UInt16.random(in:39000...40999))
             b.pair(.receiver,route:usb,invite:invitation)
@@ -93,6 +108,63 @@ struct DeskTests {
         desk.act(.place(.left))
         precondition(choices().isEmpty && desk.mode == .window && makeDesk().desktopSide == .right)
         print("PASS: only desktop A can place B before or after pairing, preserving digits and side")
+    }
+    static func backgroundTest() {
+        let suite = "local.twindesk.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func sender(trusted: Bool) -> TestDesk {
+            let desk = TestDesk(frame: NSRect(origin: .zero, size: Desk.size), defaults: defaults)
+            desk.trusted = trusted
+            desk.act(.join)
+            return desk
+        }
+        let desk = sender(trusted: false)
+        precondition(!desk.backgroundEnabled && desk.buttons.contains { $0.action == .background })
+        desk.type("1")
+        desk.act(.background)
+        desk.answer(false)
+        precondition(desk.code == Array("1".utf8) && !desk.backgroundEnabled)
+        desk.act(.background)
+        desk.answer(true)
+        precondition(desk.settingsOpened && !desk.backgroundEnabled)
+        desk.regainedFocus() // The sheet can close before Settings becomes active.
+        desk.type("2")
+        desk.active = false
+        desk.lostFocus()
+        precondition(desk.code == Array("1".utf8) && desk.scene == .enter)
+        desk.trusted = true
+        desk.active = true
+        desk.regainedFocus()
+        precondition(!desk.backgroundEnabled)
+        desk.act(.background)
+        desk.answer(false)
+        precondition(!desk.backgroundEnabled)
+        desk.act(.background)
+        desk.trusted = false
+        desk.answer(true)
+        precondition(!desk.backgroundEnabled)
+        desk.trusted = true
+        desk.act(.background)
+        desk.answer(true)
+        precondition(desk.backgroundEnabled && sender(trusted: true).backgroundEnabled)
+        desk.scene = .live
+        desk.act(.background)
+        precondition(!desk.backgroundEnabled && !sender(trusted: true).backgroundEnabled)
+        desk.act(.background)
+        desk.end() // Dismiss any stale prompt on session loss.
+        desk.answer(true)
+        precondition(!sender(trusted: true).backgroundEnabled)
+        desk.role = .receiver
+        desk.scene = .live
+        desk.act(.background)
+        precondition(desk.prompt == nil && !desk.buttons.contains { $0.action == .background })
+        desk.end()
+        desk.act(.toggleMode)
+        desk.act(.join)
+        desk.act(.background)
+        precondition(desk.prompt == nil && !desk.buttons.contains { $0.action == .background })
+        print("PASS: optional background control requires both a trusted A and explicit confirmation")
     }
     static func displayTest() {
         let desk = TestDesk(frame: NSRect(origin: .zero, size: Desk.size))

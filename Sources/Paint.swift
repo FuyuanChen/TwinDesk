@@ -61,12 +61,17 @@ enum Paint {
         else { dot(x+48,y+31,20,bg); dot(x+48,y+31,8,color) }
     }
     static func button(_ b: Button, in box: NSRect, highlighted: Bool) {
-        if case .place(let side) = b.action {
+        let option: String?
+        switch b.action {
+        case .place(let side): option = side == .left ? "←  " + b.name : b.name + "  →"
+        case .background: option = b.name
+        default: option = nil
+        }
+        if let option {
             let foreground = b.primary ? mint : dim
             let fill = b.primary ? C(0x193833) : (highlighted ? C(0x303b4b) : panel)
             rect(box.insetBy(dx:0.5,dy:0.5),8,fill,stroke:b.primary ? mint : edge)
-            let text = side == .left ? "←  " + b.name : b.name + "  →"
-            label(text,box.minX,box.midY-10,box.width,14,foreground,.semibold,.center)
+            label(option,box.minX,box.midY-10,box.width,14,foreground,.semibold,.center)
             return
         }
         let c = b.primary ? (highlighted ? C(0xa9fbe4) : mint) : (highlighted ? C(0x374457) : C(0x293343))
@@ -95,6 +100,10 @@ enum Paint {
         if !v.issue.isEmpty { center(v.issue,459,14,C(0xffb791),.medium) }
         else if v.needsPermission && v.scene != .opening {
             center("若开关已打开，请按 ⌘Q 退出并重新打开 TwinDesk。仍未生效时，再移除旧授权并添加当前应用。",459,14,C(0xffb791),.medium)
+        }
+        else if v.senderOptions {
+            center(v.backgroundEnabled ? "后台与快捷键已开启。仅在控制 B 时转发键鼠，按 Esc 返回 A。"
+                                       : "在其他应用或全屏中跨屏、把快捷键发给 B，请先在 A 开启「后台与快捷键」。",459,14,dim)
         }
         else if v.scene == .home {
             center(desktop ? "B 端需要「辅助功能」权限。仅与身边可信的 Mac 配对。" : "两端都需要确认。只在测试窗口里输入，请使用示例文字。",459,14,dim)
@@ -150,7 +159,7 @@ enum Paint {
         center(title,placing ? 109 : 133,28,ink,.bold)
         center(hint,placing ? 157 : 183,16,dim)
         if v.scene == .showing || v.scene == .enter {
-            if v.scene == .showing && !v.foreground {
+            if !v.foreground && (v.scene == .showing || !v.code.isEmpty) {
                 center("返回本窗口查看配对码",263,19,mint,.medium)
                 return
             }

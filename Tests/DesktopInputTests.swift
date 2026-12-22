@@ -12,6 +12,8 @@ struct DesktopInputTests {
         entryAndReturn()
         leftEntryAndReturn()
         motion()
+        highRateMotion(.right)
+        highRateMotion(.left)
         keyboard()
         print("PASS: desktop protocol, edge switching, input ordering, shortcuts and return")
     }
@@ -63,19 +65,25 @@ struct DesktopInputTests {
         let screen = CaptureScreen(id: 1, frame: frame, bounds: frame)
         let border: CGFloat = side == .left ? 0 : size.width - 1
         let inward: CGFloat = side == .left ? 1 : -1
+        let tick = DesktopEdge.tickInterval
+        precondition(tick > 0 && tick <= 1.0 / 120)
         func hit(_ x: CGFloat, _ time: Double, _ buttons: Int = 0) -> Bool {
             edge.reached(CGPoint(x: x, y: 400), in: [screen], buttons: buttons, now: time) != nil
         }
         precondition(!hit(border, 1) && !hit(border, 2))
-        precondition(!hit(100, 3) && !hit(border, 4, 1) && !hit(border, 5))
-        precondition(!hit(100, 6) && !hit(border, 7) && !hit(border, 7.03) && hit(border, 7.09))
+        precondition(!hit(100, 3) && !hit(border, 3 + tick, 1) && !hit(border, 5))
+        // A large stale jump must still wait briefly for confirmation.
+        precondition(!hit(100, 6) && !hit(border, 7) && !hit(border, 7 + tick) && hit(border, 7 + 2*tick))
         precondition(!hit(border, 8))
         // Restoring A's cursor must not re-arm the next trip by itself.
         let restored = screen.returnPoint(fraction: 0.5, side: side)
-        precondition(!hit(restored.x, 9) && !hit(border, 10) && !hit(border, 11))
+        precondition(!hit(restored.x, 9) && !hit(border, 9 + tick) && !hit(border, 11))
         precondition(!hit(border + inward * 32, 12))
         precondition(!hit(border + inward, 12.2) && !hit(border + inward, 12.4))
-        precondition(!hit(border, 13) && hit(border, 13.1))
+        precondition(!hit(border, 12.4 + tick) && hit(border, 12.4 + 3*tick))
+        // A fast approach can switch on the very first edge sample.
+        precondition(!hit(border + inward * 55, 13) && !hit(border + inward * 11, 13 + tick))
+        precondition(hit(border, 13 + 2*tick) && !hit(border, 13 + 3*tick))
         let opposite = size.width - 1 - border
         precondition(!hit(opposite, 14) && !hit(opposite, 15))
     }
@@ -92,8 +100,9 @@ struct DesktopInputTests {
         func test(_ x: CGFloat, _ y: CGFloat, _ time: Double, buttons: Int = 0) -> CaptureScreen? {
             edge.reached(CGPoint(x: x, y: y), in: screens, buttons: buttons, now: time)
         }
-        precondition(test(100, 450, 1) == nil && test(1439, 450, 2) == nil && test(1439, 450, 3) == nil)
-        precondition(test(1500, 450, 4) == nil && test(3359, 450, 5) == nil && test(3359, 450, 5.1) == right)
+        let tick = DesktopEdge.tickInterval
+        precondition(test(100, 450, 1) == nil && test(1439, 450, 1 + tick) == nil && test(1439, 450, 3) == nil)
+        precondition(test(3320, 450, 4) == nil && test(3359, 450, 4 + tick) == right)
         let fraction = right.fraction(at: CGPoint(x: 3359, y: 641))
         precondition(fraction == 0.5 && right.returnPoint(fraction: fraction, side: .right) == CGPoint(x: 3346, y: 260))
         precondition(right.returnPoint(fraction: 0, side: .right).y == -280 && right.returnPoint(fraction: 1, side: .right).y == 800)
@@ -104,7 +113,7 @@ struct DesktopInputTests {
         screens = [main, above]
         edge = DesktopEdge(side: .right)
         // Same right edge on two vertically stacked displays. Dwell must not carry over.
-        precondition(test(-300, 1800, 12) == nil && test(1439, 899, 13) == nil)
+        precondition(test(-300, 1800, 12) == nil && test(1439, 899, 12 + tick) == nil)
         precondition(test(1439, 903, 13.1) == nil && test(1439, 903, 13.2) == above)
         precondition(above.returnPoint(fraction: 1, side: .right) == CGPoint(x: 1426, y: -1))
         precondition(above.contains(CGPoint(x: -100, y: 1982)) && !above.contains(CGPoint(x: -100, y: 901)))
@@ -113,8 +122,8 @@ struct DesktopInputTests {
                                 bounds: CGRect(x: -1920, y: -280, width: 1920, height: 1081))
         screens = [left, main]
         edge = DesktopEdge(side: .left)
-        precondition(test(100, 450, 14) == nil && test(0, 450, 15) == nil && test(0, 450, 16) == nil)
-        precondition(test(-100, 450, 17) == nil && test(-1920, 450, 18) == nil && test(-1920, 450, 18.1) == left)
+        precondition(test(100, 450, 14) == nil && test(0, 450, 14 + tick) == nil && test(0, 450, 16) == nil)
+        precondition(test(-1880, 450, 17) == nil && test(-1920, 450, 17 + tick) == left)
         precondition(left.returnPoint(fraction: 0.5, side: .left) == CGPoint(x: -1906, y: 260))
         precondition(test(400, 42, 19) == nil && test(0, 42, 20) == nil && test(0, 42, 20.1) == main)
         print("PASS: local seams, exposed edges, stacked screens, global return coordinates, drag and re-arming")
@@ -185,6 +194,46 @@ struct DesktopInputTests {
         precondition(s.closed && s.flush(now: 3).isEmpty)
     }
 
+    static func highRateMotion(_ side: DesktopSide) {
+        let direction: CGFloat = side == .right ? 1 : -1
+        var quick = DesktopStream(size: size, verticalFraction: 0, now: 0, side: side)
+        _ = quick.begin([])
+        precondition(quick.move(dx: direction, dy: 0, now: 0.001).count == 1)
+        _ = quick.move(dx: -50 * direction, dy: 0, now: 0.040)
+        precondition(!quick.closed)
+        precondition(quick.move(dx: -12 * direction, dy: 0, now: 0.065) == [.leave])
+
+        // Interleave one second of motion with virtual timer ticks. No wall
+        // clock or hardware dependency, including the last sample after a stop.
+        for rate in [120, 240, 1000] {
+            var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side)
+            _ = s.begin([])
+            var sent = 0, lastIndex = 0, tick = 1
+            func check(_ frames: [Frame], at index: Int) {
+                guard !frames.isEmpty else { return }
+                let x = side == .right ? 20 + index : 1419 - index
+                precondition(index > lastIndex && frames == [.desktop(.move(UInt16(x), 450))])
+                lastIndex = index
+                sent += 1
+            }
+            for i in 1...rate {
+                let now = Double(i) / Double(rate)
+                while Double(tick) * DesktopEdge.tickInterval <= now {
+                    check(s.flush(now: Double(tick) * DesktopEdge.tickInterval), at: i - 1)
+                    tick += 1
+                }
+                check(s.move(dx: direction, dy: 0, now: now), at: i)
+                // A timer flush just before an input can date the last sent
+                // coordinate one sample earlier than the start of its 4 ms hold.
+                precondition(Double(i - lastIndex) / Double(rate) <= 0.005)
+            }
+            check(s.flush(now: Double(tick) * DesktopEdge.tickInterval), at: rate)
+            precondition(lastIndex == rate && !s.closed)
+            precondition(rate == 1000 ? (200...370).contains(sent) : sent == rate)
+            print("PASS: \(side), \(rate) Hz motion, \(sent) ordered updates, final coordinate retained")
+        }
+    }
+
     static func keyboard() {
         var s = DesktopStream(size: size, verticalFraction: 0, now: 3)
         func key(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeatKey: Bool = false) -> [Frame] {
@@ -200,6 +249,35 @@ struct DesktopInputTests {
         precondition(key(.keyDown, 8, .command) == [.desktop(.key(8, false, false, 8)), .desktop(.key(8, true, false, 8))])
         precondition(key(.flagsChanged, 55) == [.desktop(.key(8, false, false, 8)), .desktop(.modifiers(0))])
         precondition(key(.keyUp, 8).isEmpty)
+
+        // The shortcut itself may be the only indication that Command went down.
+        precondition(key(.keyDown, 8, .command) == [.desktop(.modifiers(8)), .desktop(.key(8, true, false, 8))])
+        precondition(key(.flagsChanged, 55, .command).isEmpty)
+        precondition(key(.flagsChanged, 55) == [.desktop(.key(8, false, false, 8)), .desktop(.modifiers(0))])
+        precondition(key(.keyUp, 8, .command).isEmpty)
+        precondition(key(.keyDown, 8) == [.desktop(.key(8, true, false, 0))])
+        precondition(key(.keyUp, 8) == [.desktop(.key(8, false, false, 0))])
+
+        // No explicit modifier notifications or shortcut key-up. Reconcile
+        // before sending the next ordinary keystroke, even for the same key.
+        precondition(key(.keyDown, 9, [.shift, .command]) == [
+            .desktop(.modifiers(9)), .desktop(.key(9, true, false, 9))])
+        precondition(key(.keyDown, 9) == [
+            .desktop(.key(9, false, false, 9)), .desktop(.modifiers(0)), .desktop(.key(9, true, false, 0))])
+        precondition(key(.keyUp, 9) == [.desktop(.key(9, false, false, 0))])
+
+        // Releasing Command must not cancel a different, previously held key.
+        precondition(key(.keyDown, 0) == [.desktop(.key(0, true, false, 0))])
+        precondition(key(.keyDown, 6, .command) == [.desktop(.modifiers(8)), .desktop(.key(6, true, false, 8))])
+        precondition(key(.keyUp, 6) == [.desktop(.key(6, false, false, 8)), .desktop(.modifiers(0))])
+        precondition(key(.keyDown, 0, repeatKey: true) == [.desktop(.key(0, true, true, 0))])
+        precondition(key(.keyUp, 0) == [.desktop(.key(0, false, false, 0))])
+
+        // Tab is tested only when the event has reached the application.
+        precondition(key(.keyDown, 48, .control) == [.desktop(.modifiers(2)), .desktop(.key(48, true, false, 2))])
+        precondition(key(.keyUp, 48, .control) == [.desktop(.key(48, false, false, 2))])
+        precondition(key(.keyDown, 48, .command) == [.desktop(.modifiers(8)), .desktop(.key(48, true, false, 8))])
+        precondition(key(.flagsChanged, 55) == [.desktop(.key(48, false, false, 8)), .desktop(.modifiers(0))])
         precondition(key(.keyDown, 53) == [.leave])
         precondition(key(.keyDown, 0).isEmpty)
     }

@@ -31,8 +31,10 @@ struct CaptureScreen: Equatable {
 // Only sample the cursor on A while both users have approved desktop control.
 // Require a fresh approach to the edge, without a local drag in progress.
 struct DesktopEdge {
+    static let tickInterval: TimeInterval = 1.0 / 120
     let side: DesktopSide
     private var armed = false
+    private var previous: (display: CGDirectDisplayID, distance: CGFloat, time: TimeInterval)?
     private var dwell: (display: CGDirectDisplayID, since: TimeInterval)?
 
     init(side: DesktopSide) { self.side = side }
@@ -44,6 +46,8 @@ struct DesktopEdge {
         }
         // minX and maxX - 1 are the two outermost cursor positions.
         let distance = side == .left ? p.x - screen.frame.minX : screen.frame.maxX - 1 - p.x
+        let prior = previous
+        previous = (screen.id, distance, now)
         if distance >= 32 { armed = true }
         // A seam between local displays must never activate the receiver.
         guard armed, distance <= 0.5, !screens.contains(where: { other in
@@ -53,8 +57,16 @@ struct DesktopEdge {
             dwell = nil
             return nil
         }
-        if dwell?.display != screen.id { dwell = (screen.id, now) }
-        guard let dwell, now - dwell.since >= 0.08 else { return nil }
+        // A clear outward push can cross on the first sample at the edge.
+        // A stale sample or a screen change must never count as a fast push.
+        let fast = prior.map {
+            $0.display == screen.id && now > $0.time && now - $0.time <= 0.020 &&
+            $0.distance - distance >= 8
+        } ?? false
+        if !fast {
+            if dwell?.display != screen.id { dwell = (screen.id, now) }
+            guard let dwell, now - dwell.since >= 0.012 else { return nil }
+        }
         self = DesktopEdge(side: side)
         return screen
     }
@@ -82,11 +94,11 @@ struct DesktopStream {
     private var returnOvershoot: CGFloat = 0
     private var buttons = Set<UInt8>()
     private var click: (id: UInt8, x: CGFloat, y: CGFloat, time: TimeInterval, count: UInt8)?
-    private var keys = Set<UInt16>()
+    private var keyDownModifiers = [UInt16: UInt8]()
     private var modifiers: UInt8 = 0
     private var pending: Frame?
     private var last: Frame?
-    private var lastSent: TimeInterval = 0
+    private var lastSent: TimeInterval = -.infinity
     private var scrollX: CGFloat = 0
     private var scrollY: CGFloat = 0
     private(set) var closed = false
@@ -135,7 +147,7 @@ struct DesktopStream {
         y = min(size.height - 1, max(0, y + dy))
         // Store pressure past the edge separately. Inward motion must
         // immediately move the pointer, even after pressing against the edge.
-        if beyondReturnEdge > 0 && buttons.isEmpty && now - entryTime >= 0.20 && !initial {
+        if beyondReturnEdge > 0 && buttons.isEmpty && now - entryTime >= 0.060 && !initial {
             returnOvershoot += beyondReturnEdge
         } else if dx != 0 || !buttons.isEmpty {
             returnOvershoot = 0
@@ -145,7 +157,7 @@ struct DesktopStream {
             return [.leave]
         }
         pending = position
-        return now - lastSent >= 0.01 ? flush(now: now) : []
+        return now >= lastSent + 0.004 ? flush(now: now) : []
     }
 
     mutating func handle(_ e: NSEvent, now: TimeInterval) -> [Frame] {
@@ -191,32 +203,48 @@ struct DesktopStream {
             let v = pixels(&scrollY), h = pixels(&scrollX)
             if v != 0 || h != 0 { frames.append(.desktop(.scroll(v, h))) }
         case .flagsChanged:
-            let next = e.modifierFlags.desktopBits
-            if modifiers & 8 != 0, next & 8 == 0 {
-                // AppKit can omit the key-up for a Command shortcut.
-                for key in keys.sorted() { frames.append(.desktop(.key(key, false, false, modifiers))) }
-                keys.removeAll()
-            }
-            if next != modifiers {
-                modifiers = next
-                frames.append(.desktop(.modifiers(next)))
-            }
+            syncModifiers(e.modifierFlags.desktopBits, into: &frames)
         case .keyDown, .keyUp:
             let key = e.keyCode
             guard key < 127, !(54...63).contains(key) else { break }
             let down = e.type == .keyDown
+            // Ignore stale releases and repeats from before control began.
+            if (!down || e.isARepeat) && keyDownModifiers[key] == nil { break }
+            // A shortcut can arrive without a preceding flagsChanged event.
+            // Send the modifier transition before its associated key.
+            syncModifiers(e.modifierFlags.desktopBits, into: &frames)
             if down {
-                if e.isARepeat && !keys.contains(key) { break }
-                if !keys.insert(key).inserted && !e.isARepeat {
+                if e.isARepeat {
+                    guard keyDownModifiers[key] != nil else { break }
+                } else {
                     // Repeating a shortcut while holding Command can yield
                     // distinct key-downs without the intervening key-up.
-                    guard e.modifierFlags.contains(.command) else { break }
-                    frames.append(.desktop(.key(key, false, false, e.modifierFlags.desktopBits)))
+                    if keyDownModifiers[key] != nil {
+                        guard e.modifierFlags.contains(.command) else { break }
+                        frames.append(.desktop(.key(key, false, false, modifiers)))
+                    }
+                    keyDownModifiers[key] = modifiers
                 }
-            } else if keys.remove(key) == nil { break }
-            frames.append(.desktop(.key(key, down, down && e.isARepeat, e.modifierFlags.desktopBits)))
+            } else if keyDownModifiers.removeValue(forKey: key) == nil { break }
+            frames.append(.desktop(.key(key, down, down && e.isARepeat, modifiers)))
         default: break
         }
         return frames
+    }
+
+    private mutating func syncModifiers(_ next: UInt8, into frames: inout [Frame]) {
+        guard next != modifiers else { return }
+        let command = NSEvent.ModifierFlags.command.desktopBits
+        if modifiers & command != 0, next & command == 0 {
+            // AppKit can omit Command shortcut key-ups. Release only those
+            // keys, preserving ordinary keys held before Command went down.
+            let pending = keyDownModifiers.filter { $0.value & command != 0 }
+            for key in pending.keys.sorted() {
+                frames.append(.desktop(.key(key, false, false, modifiers)))
+                keyDownModifiers[key] = nil
+            }
+        }
+        modifiers = next
+        frames.append(.desktop(.modifiers(next)))
     }
 }

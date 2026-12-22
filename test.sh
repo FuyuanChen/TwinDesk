@@ -20,10 +20,13 @@ compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"
 compile Sources/Model.swift Tests/ModelTests.swift -o "$d/model"
 compile Sources/Model.swift Sources/DesktopInput.swift Tests/DesktopInputTests.swift -o "$d/input"
 compile Sources/Model.swift Sources/DesktopOutput.swift Tests/DesktopOutputTests.swift -o "$d/output"
+compile Sources/Model.swift Sources/DesktopInput.swift Sources/DesktopOutput.swift Sources/DesktopHandoff.swift \
+    Tests/DesktopHandoffTests.swift -o "$d/handoff"
 "$d/usb"
 "$d/model"
 "$d/input"
 "$d/output"
+"$d/handoff"
 compile Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Sources/Discovery.swift Tests/RouteTests.swift -o "$d/route"
 "$d/route"
 if [[ "${1:-}" == "--loopback" ]]; then

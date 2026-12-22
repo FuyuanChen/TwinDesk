@@ -2,6 +2,11 @@ import AppKit
 
 private final class PairingDesk: Desk {
     override var foreground: Bool { true }
+    override var backgroundPermission: Bool { true }
+    override func confirmBackground(trusted: Bool, reply: @escaping (Bool) -> Void) {
+        precondition(trusted)
+        reply(true)
+    }
 }
 
 // Opt-in WindowServer integration test. Never activate the app, detach,
@@ -23,12 +28,19 @@ struct ControlWindowTests {
             precondition(control.canBecomeKey && !control.ignoresMouseEvents)
             control.orderFrontRegardless()
             control.display()
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
-            precondition(control.receivesMouse(at: point))
+            // WindowServer updates its hit regions asynchronously. Use the
+            // same polling interval and deadline as foreground activation.
+            func expectHit(_ expected: Bool) {
+                let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+                repeat {
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
+                    if control.receivesMouse(at: point) == expected { return }
+                } while ProcessInfo.processInfo.systemUptime < deadline
+                preconditionFailure("Expected hit \(expected) at \(point) for \(control.frame)")
+            }
+            expectHit(true)
             control.ignoresMouseEvents = true
-            // WindowServer applies changes to the hit region asynchronously.
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
-            precondition(!control.receivesMouse(at: point))
+            expectHit(false)
             control.orderOut(nil)
         }
         print("PASS: transparent pointer window receives hits at left, right and manual entry, no shade or badge")
@@ -51,10 +63,14 @@ struct ControlWindowTests {
         button("B 在左侧").performClick(nil)
         precondition(desk.desktopSide == .left && button("B 在左侧").state == .on)
         precondition(button("B 在右侧").state == .off)
+        button("开启后台与快捷键").performClick(nil)
+        precondition(desk.backgroundEnabled && desk.desktopSide == .left)
         desk.scene = .live
+        button("关闭后台与快捷键").performClick(nil)
+        precondition(!desk.backgroundEnabled && button("B 在左侧").state == .on)
         button("B 在右侧").performClick(nil)
         precondition(desk.desktopSide == .right && button("B 在右侧").state == .on)
         precondition(button("B 在左侧").state == .off)
-        print("PASS: native A placement buttons before and after pairing")
+        print("PASS: native A placement and background buttons before and after pairing")
     }
 }
