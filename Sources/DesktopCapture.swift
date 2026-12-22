@@ -12,43 +12,50 @@ private extension CaptureScreen {
     }
 }
 
-/// A visible key window on A owns the input only while controlling B.
-/// No global keyboard event tap. While on A, only the edge check runs.
-private final class ControlWindow: NSWindow {
+/// The local cursor stays fixed during control. Only the small area under it
+/// needs to receive events. The status item remains available on both Macs.
+final class ControlWindow: NSWindow {
     let entryScreen: CaptureScreen
     override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
 
-    init(screen: CaptureScreen) {
+    private static func area(at point: CGPoint, on screen: CaptureScreen) -> CGRect {
+        let frame = screen.frame
+        let size: CGFloat = 16
+        return CGRect(x: min(frame.maxX - size, max(frame.minX, floor(point.x) - size / 2)),
+                      y: min(frame.maxY - size, max(frame.minY, floor(point.y) - size / 2)),
+                      width: size, height: size)
+    }
+
+    init(screen: CaptureScreen, at point: CGPoint) {
         entryScreen = screen
-        super.init(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        setFrame(screen.frame, display: false)
+        let area = Self.area(at: point, on: screen)
+        super.init(contentRect: area, styleMask: .borderless, backing: .buffered, defer: false)
+        setFrame(area, display: false)
         level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        animationBehavior = .none
         isReleasedWhenClosed = false
         isOpaque = false
         hasShadow = false
-        backgroundColor = NSColor.black.withAlphaComponent(0.17)
+        backgroundColor = .clear
+        ignoresMouseEvents = false
         acceptsMouseMovedEvents = true
-        let label = NSTextField(labelWithString: "正在控制 Mac B     ·     向左移出 B 或按 Esc 返回")
-        label.textColor = .white
-        label.font = .systemFont(ofSize: 16, weight: .semibold)
-        label.alignment = .center
-        label.sizeToFit()
-        let badge = NSView(frame: NSRect(x: 0, y: 0, width: label.frame.width + 48, height: 50))
-        badge.wantsLayer = true
-        badge.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.93).cgColor
-        badge.layer?.cornerRadius = 16
-        label.setFrameOrigin(NSPoint(x: 24, y: (50 - label.frame.height) / 2))
-        badge.addSubview(label)
-        badge.setFrameOrigin(NSPoint(x: (frame.width - badge.frame.width) / 2, y: 44))
-        contentView?.addSubview(badge)
+    }
+
+    func receivesMouse(at point: CGPoint) -> Bool {
+        // The pointer can move while AppKit activates the window. Verify the
+        // window server's actual hit target before forwarding any input.
+        let area = Self.area(at: point, on: entryScreen)
+        if frame.origin != area.origin { setFrameOrigin(area.origin) }
+        return NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0) == windowNumber
     }
 }
 
 final class DesktopCapture: NSObject, NSWindowDelegate {
     private let session: Session
     private var timer: Timer?
-    private var edge = RightEdge()
+    private var edge: DesktopEdge
     private var screens: [CaptureScreen] = []
     private var window: ControlWindow?
     private var previousApp: NSRunningApplication?
@@ -62,8 +69,15 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     var changed: (Bool) -> Void = { _ in }
     var activationFailed: () -> Void = {}
 
-    init(session: Session) {
+    init(session: Session, side: DesktopSide) {
         self.session = session
+        edge = DesktopEdge(side: side)
+    }
+
+    func setSide(_ side: DesktopSide) {
+        guard side != edge.side else { return }
+        leave(restore: false)
+        edge = DesktopEdge(side: side)
     }
 
     func start() {
@@ -77,7 +91,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let current = CaptureScreen.current()
         guard current != screens else { return }
         screens = current
-        edge = RightEdge()
+        edge = DesktopEdge(side: edge.side)
         // Never warp to the former location of a disconnected display.
         leave(restore: false, reposition: false)
     }
@@ -88,11 +102,11 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             if stream != nil {
                 guard window.isKeyWindow, NSApp.isActive else { return leave(restore: false) }
                 emit(stream?.flush(now: now) ?? [])
-            } else if window.isKeyWindow, NSApp.isActive {
-                capture(window)
             } else if now > deadline {
                 leave(restore: false)
                 activationFailed()
+            } else if window.isKeyWindow, NSApp.isActive {
+                capture(window)
             } else if waitingForActivation && NSApp.isActive {
                 // AppKit can restore the ordinary window first when A was
                 // in the background. Finish the initial key-window request once.
@@ -115,39 +129,42 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
 
     private func enter(on screen: CaptureScreen, at fraction: CGFloat) {
         guard window == nil, timer != nil else { return }
-        edge = RightEdge()
+        edge = DesktopEdge(side: edge.side)
         self.fraction = fraction
         previousApp = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
         waitingForActivation = !NSApp.isActive
         deadline = ProcessInfo.processInfo.systemUptime + 1.5
-        let overlay = ControlWindow(screen: screen)
+        let overlay = ControlWindow(screen: screen, at: NSEvent.mouseLocation)
         window = overlay
         overlay.delegate = self
-        NSApp.activate(ignoringOtherApps: true)
         overlay.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
     }
 
     private func capture(_ overlay: ControlWindow) {
-        guard NSEvent.pressedMouseButtons == 0,
-              overlay.entryScreen.contains(NSEvent.mouseLocation) else { return leave() }
+        let point = NSEvent.mouseLocation
+        guard NSEvent.pressedMouseButtons == 0, overlay.entryScreen.contains(point) else { return leave() }
+        guard overlay.receivesMouse(at: point) else { return }
         // Keep the cursor where the overlay received it. A warp to the
         // centre can contaminate the next relative mouse delta on macOS.
         hidden = CGDisplayHideCursor(overlay.entryScreen.id) == .success
         detached = CGAssociateMouseAndMouseCursorPosition(0) == .success
         guard hidden, detached else { return session.stop("无法接管本机指针，已结束控制") }
+        guard overlay.receivesMouse(at: NSEvent.mouseLocation) else { return leave() }
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
             .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
             .otherMouseDragged, .scrollWheel, .keyDown, .keyUp, .flagsChanged]
         monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             guard let self, let window = self.window, window.isKeyWindow, NSApp.isActive,
-                  self.stream != nil else { return event }
+                  self.stream != nil, event.window == nil || event.window === window else { return event }
             let frames = self.stream?.handle(event, now: ProcessInfo.processInfo.systemUptime) ?? []
             self.emit(frames)
             return nil
         }
         guard monitor != nil else { return session.stop("无法接收本机输入，已结束控制") }
         stream = DesktopStream(size: session.desktopSize, verticalFraction: fraction,
-                               now: ProcessInfo.processInfo.systemUptime, doubleClickInterval: NSEvent.doubleClickInterval)
+                               now: ProcessInfo.processInfo.systemUptime, side: edge.side,
+                               doubleClickInterval: NSEvent.doubleClickInterval)
         changed(true)
         emit(stream?.begin(NSEvent.modifierFlags) ?? [])
     }
@@ -167,7 +184,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
 
     func leave(restore: Bool = true, notify: Bool = true, reposition: Bool = true) {
         guard let overlay = window else { return }
-        edge = RightEdge()
+        edge = DesktopEdge(side: edge.side)
         window = nil
         overlay.delegate = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -178,7 +195,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let screen = overlay.entryScreen
         if reposition && wasControlling && CGDisplayIsActive(screen.id) != 0 &&
            CGDisplayBounds(screen.id) == screen.bounds {
-            CGWarpMouseCursorPosition(screen.returnPoint(fraction: fraction))
+            CGWarpMouseCursorPosition(screen.returnPoint(fraction: fraction, side: edge.side))
         }
         if detached { CGAssociateMouseAndMouseCursorPosition(1); detached = false }
         if hidden {

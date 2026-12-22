@@ -6,9 +6,11 @@ struct DesktopInputTests {
     static let size = CGSize(width: 1440, height: 901)
     static func main() {
         wire()
-        edge()
+        edge(.right)
+        edge(.left)
         multipleDisplays()
         entryAndReturn()
+        leftEntryAndReturn()
         motion()
         keyboard()
         print("PASS: desktop protocol, edge switching, input ordering, shortcuts and return")
@@ -55,21 +57,27 @@ struct DesktopInputTests {
         precondition(!test.accept(first, from: .sender))
     }
 
-    static func edge() {
-        var edge = RightEdge()
+    static func edge(_ side: DesktopSide) {
+        var edge = DesktopEdge(side: side)
         let frame = CGRect(origin: .zero, size: size)
         let screen = CaptureScreen(id: 1, frame: frame, bounds: frame)
+        let border: CGFloat = side == .left ? 0 : size.width - 1
+        let inward: CGFloat = side == .left ? 1 : -1
         func hit(_ x: CGFloat, _ time: Double, _ buttons: Int = 0) -> Bool {
             edge.reached(CGPoint(x: x, y: 400), in: [screen], buttons: buttons, now: time) != nil
         }
-        precondition(!hit(1439, 1) && !hit(1439, 2))
-        precondition(!hit(100, 3) && !hit(1439, 4, 1) && !hit(1439, 5))
-        precondition(!hit(100, 6) && !hit(1439, 7) && !hit(1439, 7.03) && hit(1439, 7.09))
-        precondition(!hit(1439, 8))
+        precondition(!hit(border, 1) && !hit(border, 2))
+        precondition(!hit(100, 3) && !hit(border, 4, 1) && !hit(border, 5))
+        precondition(!hit(100, 6) && !hit(border, 7) && !hit(border, 7.03) && hit(border, 7.09))
+        precondition(!hit(border, 8))
         // Restoring A's cursor must not re-arm the next trip by itself.
-        let restored = screen.returnPoint(fraction: 0.5)
-        precondition(!hit(restored.x, 9) && !hit(1439, 10) && !hit(1439, 11))
-        precondition(!hit(1400, 12) && !hit(1439, 13) && hit(1439, 13.1))
+        let restored = screen.returnPoint(fraction: 0.5, side: side)
+        precondition(!hit(restored.x, 9) && !hit(border, 10) && !hit(border, 11))
+        precondition(!hit(border + inward * 32, 12))
+        precondition(!hit(border + inward, 12.2) && !hit(border + inward, 12.4))
+        precondition(!hit(border, 13) && hit(border, 13.1))
+        let opposite = size.width - 1 - border
+        precondition(!hit(opposite, 14) && !hit(opposite, 15))
     }
 
     static func multipleDisplays() {
@@ -80,26 +88,35 @@ struct DesktopInputTests {
         let above = CaptureScreen(id: 3, frame: CGRect(x: -480, y: 901, width: 1920, height: 1081),
                                  bounds: CGRect(x: -480, y: -1081, width: 1920, height: 1081))
         var screens = [main, right]
-        var edge = RightEdge()
+        var edge = DesktopEdge(side: .right)
         func test(_ x: CGFloat, _ y: CGFloat, _ time: Double, buttons: Int = 0) -> CaptureScreen? {
             edge.reached(CGPoint(x: x, y: y), in: screens, buttons: buttons, now: time)
         }
         precondition(test(100, 450, 1) == nil && test(1439, 450, 2) == nil && test(1439, 450, 3) == nil)
         precondition(test(1500, 450, 4) == nil && test(3359, 450, 5) == nil && test(3359, 450, 5.1) == right)
         let fraction = right.fraction(at: CGPoint(x: 3359, y: 641))
-        precondition(fraction == 0.5 && right.returnPoint(fraction: fraction) == CGPoint(x: 3346, y: 260))
-        precondition(right.returnPoint(fraction: 0).y == -280 && right.returnPoint(fraction: 1).y == 800)
+        precondition(fraction == 0.5 && right.returnPoint(fraction: fraction, side: .right) == CGPoint(x: 3346, y: 260))
+        precondition(right.returnPoint(fraction: 0, side: .right).y == -280 && right.returnPoint(fraction: 1, side: .right).y == 800)
         // Only the exposed bottom strip of the main display can trigger here.
         precondition(test(400, 42, 6) == nil && test(1439, 42, 7) == nil && test(1439, 42, 7.1) == main)
         precondition(test(1500, 500, 8) == nil && test(3359, 500, 9, buttons: 1) == nil)
         precondition(test(3359, 500, 10) == nil && test(3359, 500, 11) == nil)
         screens = [main, above]
-        edge = RightEdge()
+        edge = DesktopEdge(side: .right)
         // Same right edge on two vertically stacked displays. Dwell must not carry over.
         precondition(test(-300, 1800, 12) == nil && test(1439, 899, 13) == nil)
         precondition(test(1439, 903, 13.1) == nil && test(1439, 903, 13.2) == above)
-        precondition(above.returnPoint(fraction: 1) == CGPoint(x: 1426, y: -1))
+        precondition(above.returnPoint(fraction: 1, side: .right) == CGPoint(x: 1426, y: -1))
         precondition(above.contains(CGPoint(x: -100, y: 1982)) && !above.contains(CGPoint(x: -100, y: 901)))
+        // An external display to the left has negative global coordinates.
+        let left = CaptureScreen(id: 4, frame: CGRect(x: -1920, y: 100, width: 1920, height: 1081),
+                                bounds: CGRect(x: -1920, y: -280, width: 1920, height: 1081))
+        screens = [left, main]
+        edge = DesktopEdge(side: .left)
+        precondition(test(100, 450, 14) == nil && test(0, 450, 15) == nil && test(0, 450, 16) == nil)
+        precondition(test(-100, 450, 17) == nil && test(-1920, 450, 18) == nil && test(-1920, 450, 18.1) == left)
+        precondition(left.returnPoint(fraction: 0.5, side: .left) == CGPoint(x: -1906, y: 260))
+        precondition(test(400, 42, 19) == nil && test(0, 42, 20) == nil && test(0, 42, 20.1) == main)
         print("PASS: local seams, exposed edges, stacked screens, global return coordinates, drag and re-arming")
     }
 
@@ -121,6 +138,29 @@ struct DesktopInputTests {
         precondition(s.move(dx: -10, dy: 0, now: 20.5) == [.desktop(.move(0, 450))])
         precondition(s.move(dx: -3, dy: 0, now: 20.6) == [.leave])
         print("PASS: delayed first motion, initial jitter, sustained left return and immediate reversal")
+    }
+
+    static func leftEntryAndReturn() {
+        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 10, side: .left)
+        precondition(s.begin([]) == [.desktop(.move(1419, 450))])
+        precondition(s.move(dx: 719, dy: 360, now: 12).isEmpty && !s.closed)
+        precondition(s.move(dx: -12, dy: 2, now: 12.1) == [.desktop(.move(1407, 452))])
+        // The far side of B must only clamp the cursor. Only the side facing A exits.
+        precondition(s.move(dx: -1800, dy: 0, now: 12.2) == [.desktop(.move(0, 452))])
+        precondition(s.move(dx: 1500, dy: 0, now: 12.3) == [.leave])
+        s = DesktopStream(size: size, verticalFraction: 0.5, now: 20, side: .left)
+        _ = s.begin([])
+        precondition(s.move(dx: 5, dy: 0, now: 20.01) == [.desktop(.move(1424, 450))])
+        precondition(s.move(dx: 800, dy: 0, now: 20.03) == [.desktop(.move(1439, 450))])
+        precondition(s.move(dx: 11, dy: 0, now: 20.3).isEmpty && !s.closed)
+        precondition(s.move(dx: -1, dy: 0, now: 20.4) == [.desktop(.move(1438, 450))])
+        precondition(s.move(dx: 10, dy: 0, now: 20.5) == [.desktop(.move(1439, 450))])
+        _ = s.handle(mouse(.leftMouseDown), now: 20.6)
+        precondition(s.move(dx: 100, dy: 0, now: 20.7).isEmpty && !s.closed)
+        _ = s.handle(mouse(.leftMouseUp), now: 20.8)
+        precondition(s.move(dx: 11, dy: 0, now: 20.9).isEmpty && !s.closed)
+        precondition(s.move(dx: 1, dy: 0, now: 21) == [.leave])
+        print("PASS: B on the left, unmodified deltas, right return, drag and entry protection")
     }
 
     static func mouse(_ type: NSEvent.EventType) -> NSEvent {

@@ -1,5 +1,8 @@
 import AppKit
 
+// B's physical position relative to A. Mouse deltas always keep their sign.
+enum DesktopSide: String { case left, right }
+
 // AppKit uses a bottom-left origin for screens and NSEvent.mouseLocation.
 // Quartz uses a top-left origin for cursor placement. Both use global points.
 struct CaptureScreen: Equatable {
@@ -17,35 +20,42 @@ struct CaptureScreen: Equatable {
         min(1, max(0, (frame.maxY - p.y) / max(1, frame.height - 1)))
     }
 
-    func returnPoint(fraction: CGFloat) -> CGPoint {
+    func returnPoint(fraction: CGFloat, side: DesktopSide) -> CGPoint {
         // Inside the edge, but not far enough in to re-arm the switch.
-        CGPoint(x: bounds.maxX - min(14, bounds.width / 2),
-                y: bounds.minY + min(1, max(0, fraction)) * (bounds.height - 1))
+        let inset = min(14, bounds.width / 2)
+        return CGPoint(x: side == .left ? bounds.minX + inset : bounds.maxX - inset,
+                       y: bounds.minY + min(1, max(0, fraction)) * (bounds.height - 1))
     }
 }
 
 // Only sample the cursor on A while both users have approved desktop control.
 // Require a fresh approach to the edge, without a local drag in progress.
-struct RightEdge {
+struct DesktopEdge {
+    let side: DesktopSide
     private var armed = false
     private var dwell: (display: CGDirectDisplayID, since: TimeInterval)?
 
+    init(side: DesktopSide) { self.side = side }
+
     mutating func reached(_ p: CGPoint, in screens: [CaptureScreen], buttons: Int, now: TimeInterval) -> CaptureScreen? {
         guard buttons == 0, let screen = screens.first(where: { $0.contains(p) }) else {
-            self = RightEdge()
+            self = DesktopEdge(side: side)
             return nil
         }
-        let distance = screen.frame.maxX - p.x
+        // minX and maxX - 1 are the two outermost cursor positions.
+        let distance = side == .left ? p.x - screen.frame.minX : screen.frame.maxX - 1 - p.x
         if distance >= 32 { armed = true }
         // A seam between local displays must never activate the receiver.
-        guard armed, distance <= 1.5,
-              !screens.contains(where: { $0.frame.maxX > screen.frame.maxX && $0.covers(y: p.y) }) else {
+        guard armed, distance <= 0.5, !screens.contains(where: { other in
+            guard other.covers(y: p.y) else { return false }
+            return side == .left ? other.frame.minX < screen.frame.minX : other.frame.maxX > screen.frame.maxX
+        }) else {
             dwell = nil
             return nil
         }
         if dwell?.display != screen.id { dwell = (screen.id, now) }
         guard let dwell, now - dwell.since >= 0.08 else { return nil }
-        self = RightEdge()
+        self = DesktopEdge(side: side)
         return screen
     }
 }
@@ -63,12 +73,13 @@ extension NSEvent.ModifierFlags {
 // and combine consecutive moves, flushing before clicks and keyboard events.
 struct DesktopStream {
     private let size: CGSize
+    private let side: DesktopSide
     private let doubleClickInterval: TimeInterval
     private var x: CGFloat
     private var y: CGFloat
     private let entryTime: TimeInterval
     private var firstMotion = true
-    private var leftOvershoot: CGFloat = 0
+    private var returnOvershoot: CGFloat = 0
     private var buttons = Set<UInt8>()
     private var click: (id: UInt8, x: CGFloat, y: CGFloat, time: TimeInterval, count: UInt8)?
     private var keys = Set<UInt16>()
@@ -80,11 +91,14 @@ struct DesktopStream {
     private var scrollY: CGFloat = 0
     private(set) var closed = false
 
-    init(size: CGSize, verticalFraction: CGFloat, now: TimeInterval, doubleClickInterval: TimeInterval = 0.5) {
+    init(size: CGSize, verticalFraction: CGFloat, now: TimeInterval, side: DesktopSide = .right,
+         doubleClickInterval: TimeInterval = 0.5) {
         self.doubleClickInterval = doubleClickInterval
         self.size = size
+        self.side = side
         entryTime = now
-        x = min(20, (size.width - 1) / 2)
+        let inset = min(20, (size.width - 1) / 2)
+        x = side == .left ? size.width - 1 - inset : inset
         y = (size.height - 1) * min(1, max(0, verticalFraction))
     }
     var verticalFraction: CGFloat { y / (size.height - 1) }
@@ -114,18 +128,19 @@ struct DesktopStream {
         // single stale sample take us straight back to A.
         let initial = firstMotion
         firstMotion = false
-        if initial && dx < -x - 12 { return [] }
         let nextX = x + dx
+        let beyondReturnEdge = side == .left ? nextX - (size.width - 1) : -nextX
+        if initial && beyondReturnEdge > 12 { return [] }
         x = min(size.width - 1, max(0, nextX))
         y = min(size.height - 1, max(0, y + dy))
-        // Store pressure past the edge separately. Positive motion must
+        // Store pressure past the edge separately. Inward motion must
         // immediately move the pointer, even after pressing against the edge.
-        if nextX < 0 && buttons.isEmpty && now - entryTime >= 0.20 && !initial {
-            leftOvershoot -= nextX
-        } else if dx > 0 || !buttons.isEmpty {
-            leftOvershoot = 0
+        if beyondReturnEdge > 0 && buttons.isEmpty && now - entryTime >= 0.20 && !initial {
+            returnOvershoot += beyondReturnEdge
+        } else if dx != 0 || !buttons.isEmpty {
+            returnOvershoot = 0
         }
-        if leftOvershoot >= 12 {
+        if returnOvershoot >= 12 {
             closed = true
             return [.leave]
         }
@@ -151,7 +166,7 @@ struct DesktopStream {
             let id = UInt8(e.buttonNumber)
             let down = [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(e.type)
             guard down ? buttons.insert(id).inserted : buttons.remove(id) != nil else { break }
-            leftOvershoot = 0
+            returnOvershoot = 0
             // A's pointer is stationary. Compare B's coordinates so a quick
             // click in a different target does not become a double click.
             var count: UInt8 = 1

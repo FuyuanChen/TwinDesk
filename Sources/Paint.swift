@@ -61,6 +61,14 @@ enum Paint {
         else { dot(x+48,y+31,20,bg); dot(x+48,y+31,8,color) }
     }
     static func button(_ b: Button, in box: NSRect, highlighted: Bool) {
+        if case .place(let side) = b.action {
+            let foreground = b.primary ? mint : dim
+            let fill = b.primary ? C(0x193833) : (highlighted ? C(0x303b4b) : panel)
+            rect(box.insetBy(dx:0.5,dy:0.5),8,fill,stroke:b.primary ? mint : edge)
+            let text = side == .left ? "←  " + b.name : b.name + "  →"
+            label(text,box.minX,box.midY-10,box.width,14,foreground,.semibold,.center)
+            return
+        }
         let c = b.primary ? (highlighted ? C(0xa9fbe4) : mint) : (highlighted ? C(0x374457) : C(0x293343))
         rect(box.insetBy(dx:0.5,dy:0.5),10,c,stroke:b.primary ? nil : edge)
         label(b.name,box.minX,box.midY-11,box.width,15,b.primary ? bg : ink,.semibold,.center)
@@ -109,8 +117,8 @@ enum Paint {
             label(i == 0 ? (desktop ? "接受键鼠控制" : "显示测试结果") : "使用这套键鼠",x+23,250,220,22,ink,.semibold)
             laptop(x+274,221,accent,i == 1)
             if desktop {
-                label(i == 0 ? "确认配对后，A 可以使用键盘和鼠标" : "将鼠标移到本机所有屏幕的最右侧，",x+23,306,367,15,dim)
-                label(i == 0 ? "操作这台 Mac 的桌面和应用。" : "就能操作右侧的 Mac B。",x+23,331,367,15,dim)
+                label(i == 0 ? "确认配对后，A 可以使用键盘和鼠标" : "选择 Mac B 在左侧还是右侧，",x+23,306,367,15,dim)
+                label(i == 0 ? "操作这台 Mac 的桌面和应用。" : "再从对应的屏幕边缘移入 B。",x+23,331,367,15,dim)
             } else {
                 label(i == 0 ? "确认后，窗口会显示 A 端移来的指针，" : "在测试区从左向右移动鼠标，",x+23,306,367,15,dim)
                 label(i == 0 ? "以及在这里输入的测试字符。" : "键盘输入就会跟到 B 端。",x+23,331,367,15,dim)
@@ -138,24 +146,26 @@ enum Paint {
         case .consent: title = "允许 A 端在这里测试吗？"; hint = "另一端已通过配对验证。请确认请求来自你面前的 Mac。"
         default: return
         }
-        center(title,133,28,ink,.bold)
-        center(hint,183,16,dim)
+        let placing = v.mode == .desktop && v.scene == .enter
+        center(title,placing ? 109 : 133,28,ink,.bold)
+        center(hint,placing ? 157 : 183,16,dim)
         if v.scene == .showing || v.scene == .enter {
             if v.scene == .showing && !v.foreground {
                 center("返回本窗口查看配对码",263,19,mint,.medium)
                 return
             }
             let start = v.bounds.midX - (CGFloat(Invitation.length) * 80 - 12) / 2
+            let codeY: CGFloat = placing ? 200 : 239
             for i in 0..<Invitation.length {
                 let x = start + CGFloat(i) * 80
                 let active = v.scene == .enter && v.code.count == i
-                rect(R(x:x,y:239,width:68,height:76),10,panel,stroke:active ? mint : edge,thickness:active ? 1.8 : 1)
+                rect(R(x:x,y:codeY,width:68,height:76),10,panel,stroke:active ? mint : edge,thickness:active ? 1.8 : 1)
                 let filled = i < v.code.count
                 let digit = filled ? String(UnicodeScalar(v.code[i])) : (active ? "_" : "·")
-                label(digit,x,255,68,34,filled ? ink : (active ? mint : dim),.medium,.center,true)
+                label(digit,x,codeY + 16,68,34,filled ? ink : (active ? mint : dim),.medium,.center,true)
             }
             let progress = v.code.count == Invitation.length ? "按回车键请求连接" : "已输入  \(v.code.count) / \(Invitation.length)"
-            center(v.scene == .enter ? progress : "收到连接请求后，请在这里确认",333,14,dim)
+            center(v.scene == .enter ? progress : "收到连接请求后，请在这里确认",placing ? 289 : 333,14,dim)
         } else {
             laptop(277,245,mint,true)
             for i in 0...7 { dot(397+CGFloat(i)*15,278,5,i<4 ? mint : ice) }
@@ -167,19 +177,27 @@ enum Paint {
         let remote = v.desktop?.remote == true
         dot(480,42,8,mint)
         label("USB-C   " + v.interfaceName + "   /   已连接",496,31,213,14,mint,.medium)
-        let title = remote ? (sender ? "正在控制 Mac B" : "Mac A 正在控制这台 Mac")
-                           : (sender ? "键鼠在这台 Mac 上" : "等待 Mac A 移入指针")
-        center(title,121,27,ink,.bold)
-        center(sender ? "在本机屏幕最右侧稍停即可切到 B，从 B 左边缘移出或按 Esc 返回。" :
-                        "可以切换到其他应用。随时点击菜单栏的 ◼ 或右上角的「断开连接」结束控制。",171,16,dim)
-        rect(R(x:156,y:226,width:588,height:133),16,panel,stroke:edge)
-        laptop(236,248,mint,!remote)
-        laptop(568,248,ice,remote)
-        label(sender ? "A  ·  本机" : "Mac A",201,324,166,14,remote ? dim : mint,.medium,.center)
-        label(sender ? "Mac B" : "B  ·  本机",533,324,166,14,remote ? ice : dim,.medium,.center)
-        center(remote ? "←" : "→",247,36,remote ? mint : ice)
-        center(remote ? "向左返回" : "向右切换",301,14,dim)
-        if !sender { center("输入按本机键盘布局和输入法处理。",404,15,dim) }
+        let left = sender && v.desktopSide == .left
+        let title = sender ? "两台 Mac 已连接" : (remote ? "Mac A 正在控制这台 Mac" : "等待 Mac A 移入指针")
+        let hint = left ? "从 A 的最左侧移入 B，从 B 的右边缘移回，或按 Esc 返回。"
+                        : "从 A 的最右侧移入 B，从 B 的左边缘移回，或按 Esc 返回。"
+        center(title,115,27,ink,.bold)
+        center(sender ? hint : "可以切换到其他应用。随时点击菜单栏的 ◼ 或右上角的「断开连接」结束控制。",163,16,dim)
+        rect(R(x:156,y:202,width:588,height:133),16,panel,stroke:edge)
+        let a: CGFloat = left ? 568 : 236
+        let b: CGFloat = left ? 236 : 568
+        laptop(a,224,mint,!remote)
+        laptop(b,224,ice,remote)
+        label(sender ? "A  ·  本机" : "Mac A",a-35,300,166,14,remote ? dim : mint,.medium,.center)
+        label(sender ? "Mac B" : "B  ·  本机",b-35,300,166,14,remote ? ice : dim,.medium,.center)
+        if sender {
+            let toLeft = remote != left
+            center(toLeft ? "←" : "→",223,36,remote ? mint : ice)
+            center((toLeft ? "向左" : "向右") + (remote ? "返回" : "切换"),277,14,dim)
+        } else {
+            for i in 0...5 { dot(415 + CGFloat(i)*14,254,5,i<3 ? mint : ice) }
+            center("输入按本机键盘布局和输入法处理。",404,15,dim)
+        }
     }
     private static func live(_ v:Desk) {
         let a = v.role == .sender

@@ -17,8 +17,9 @@ final class DesktopControl: NSObject {
     var canStopWithShortcut: Bool { hotKey != nil }
     var changed: () -> Void = {}
 
-    init(session: Session) {
+    init(session: Session, side: DesktopSide) {
         self.session = session
+        if session.role == .sender { capture = DesktopCapture(session: session, side: side) }
     }
 
     func start() {
@@ -31,14 +32,12 @@ final class DesktopControl: NSObject {
         item = status
         installShortcut()
         updateStatus(false)
-        if session.role == .sender {
-            let source = DesktopCapture(session: session)
+        if let source = capture {
             source.changed = { [weak self] active in self?.updateStatus(active) }
             source.activationFailed = { [weak self] in
                 self?.hint = "未能切换控制窗口，请退出全屏应用后点击「立即控制 Mac B」"
                 self?.changed()
             }
-            capture = source
             source.start()
         } else {
             output = DesktopOutput()
@@ -54,12 +53,13 @@ final class DesktopControl: NSObject {
         hint = ""
         remote = active
         let sender = session.role == .sender
-        let label = active ? (sender ? "控制 B" : "A 控制中") : (sender ? "A 已连接" : "B 已连接")
+        let label = sender ? (active ? "B" : "A") : (active ? "A 控制中" : "B 已连接")
         item?.button?.title = "◼ " + label
         changed()
     }
 
     func enter() { capture?.enter() }
+    func setSide(_ side: DesktopSide) { capture?.setSide(side) }
     func resignFocus() { capture?.leave(restore: false) }
     func displaysChanged() { capture?.displaysChanged() }
 

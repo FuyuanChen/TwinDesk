@@ -10,6 +10,12 @@ compile() {
     fi
     /usr/bin/codesign --verify --strict "${!#}"
 }
+if [[ "${1:-}" == "--window-hit-test" ]]; then
+    compile Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Sources/Discovery.swift \
+        Sources/Desktop*.swift Sources/Desk.swift Sources/Paint.swift Tests/ControlWindowTests.swift -o "$d/hit"
+    "$d/hit"
+    exit 0
+fi
 compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"
 compile Sources/Model.swift Tests/ModelTests.swift -o "$d/model"
 compile Sources/Model.swift Sources/DesktopInput.swift Tests/DesktopInputTests.swift -o "$d/input"

@@ -1,7 +1,10 @@
 import AppKit
 
 enum Scene { case home, enter, opening, showing, dialing, waiting, consent, live }
-enum Action { case host, join, connect, allow, clear, stop, toggleMode, control, permissions, reveal }
+enum Action: Equatable {
+    case host, join, connect, allow, clear, stop, toggleMode, control, permissions, reveal
+    case place(DesktopSide)
+}
 struct ReceiverDisplay: Equatable {
     let id: CGDirectDisplayID
     let bounds: CGRect
@@ -21,14 +24,23 @@ private final class DeskButton: NSButton {
         self.spec = spec
         super.init(frame: spec.rect)
         title = spec.name
-        setButtonType(.momentaryPushIn)
+        if case .place = spec.action {
+            // Expose the selection as a radio state to VoiceOver, too.
+            setButtonType(.radio)
+            state = spec.primary ? .on : .off
+        } else {
+            setButtonType(.momentaryPushIn)
+        }
         isBordered = false
         setAccessibilityLabel(spec.name)
     }
     required init?(coder: NSCoder) { fatalError("Programmatic buttons only") }
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        spec.action != .allow && spec.action != .control
+        switch spec.action {
+        case .allow, .control, .place: return false
+        default: return true
+        }
     }
     override func draw(_ dirtyRect: NSRect) {
         Paint.button(spec, in: bounds, highlighted: isHighlighted)
@@ -38,6 +50,9 @@ private final class DeskButton: NSButton {
 class Desk: NSView {
     static let size = NSSize(width: 900, height: 570)
     static let canvas = NSRect(x:36,y:159,width:828,height:306)
+    private static let sideKey = "desktopSide"
+    private let defaults: UserDefaults
+    private(set) var desktopSide: DesktopSide
     var scene = Scene.home { didSet { refreshControls() } }
     var mode = Mode.desktop { didSet { refreshControls() } }
     private(set) var desktop: DesktopControl?
@@ -64,6 +79,13 @@ class Desk: NSView {
     private var pendingPoint: Frame?
     private var scheduled = false
     private var lastPointSent: TimeInterval = 0
+
+    init(frame: NSRect, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        desktopSide = defaults.string(forKey: Desk.sideKey).flatMap(DesktopSide.init(rawValue:)) ?? .right
+        super.init(frame: frame)
+    }
+    required init?(coder: NSCoder) { fatalError("Programmatic views only") }
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
@@ -131,12 +153,21 @@ class Desk: NSView {
         func b(_ x: Int,_ y: Int,_ w: Int,_ txt: String,_ action: Action,_ primary: Bool = false) -> Button {
             Button(rect:NSRect(x:x,y:y,width:w,height:42),name:txt,action:action,primary:primary)
         }
+        func placement(at y: Int) -> [Button] {
+            guard mode == .desktop, role == .sender else { return [] }
+            return [Button(rect: NSRect(x:330,y:y,width:114,height:32), name:"B 在左侧",
+                           action:.place(.left), primary:desktopSide == .left),
+                    Button(rect: NSRect(x:456,y:y,width:114,height:32), name:"B 在右侧",
+                           action:.place(.right), primary:desktopSide == .right)]
+        }
         switch scene {
         case .home:
             return [b(59,375,354,"在 B 端生成配对码",.host,true),b(487,375,354,"在 A 端输入配对码",.join),
                     b(680,117,184,mode == .desktop ? "切换到窗口测试" : "切换到桌面控制",.toggleMode)]
         case .enter:
-            return [b(176,375,130,"返回",.stop), b(320,375,130,"清空",.clear), b(464,375,260,"确认并请求连接",.connect,true)]
+            let y = mode == .desktop ? 398 : 375
+            return placement(at: 339) + [b(176,y,130,"返回",.stop), b(320,y,130,"清空",.clear),
+                                         b(464,y,260,"确认并请求连接",.connect,true)]
         case .showing where needsPermission, .consent where needsPermission:
             return [b(117,375,140,scene == .showing ? "取消配对" : "拒绝",.stop),
                     b(271,375,212,"在访达中显示当前应用",.reveal),
@@ -146,7 +177,11 @@ class Desk: NSView {
         case .live:
             if mode == .window { return [b(718,22,146,"结束测试   esc",.stop)] }
             var actions = [b(718,22,146,"断开连接",.stop)]
-            if role == .sender { actions.append(b(330,392,240,"立即控制 Mac B  →",.control,true)) }
+            if role == .sender {
+                actions += placement(at: 356)
+                let label = desktopSide == .left ? "←  立即控制 Mac B" : "立即控制 Mac B  →"
+                actions.append(b(330,408,240,label,.control,true))
+            }
             return actions
         default: return [b(347,375,206,"取消配对",.stop)]
         }
@@ -225,7 +260,7 @@ class Desk: NSView {
             code.removeAll()
             scene = .live
             if mode == .desktop, let session {
-                let control = DesktopControl(session: session)
+                let control = DesktopControl(session: session, side: desktopSide)
                 control.changed = { [weak self, weak control] in
                     self?.issue = control?.hint ?? ""
                     self?.needsDisplay = true
@@ -254,7 +289,13 @@ class Desk: NSView {
         switch (scene,a) {
         case (.home,.toggleMode): mode = mode == .desktop ? .window : .desktop
         case (.home,.host): open(.receiver)
-        case (.home,.join): scene = .enter; code.removeAll()
+        case (.home,.join): role = .sender; scene = .enter; code.removeAll()
+        case (.enter,.place(let side)), (.live,.place(let side)):
+            guard mode == .desktop, role == .sender, desktopSide != side else { return }
+            desktopSide = side
+            defaults.set(side.rawValue, forKey: Desk.sideKey)
+            desktop?.setSide(side)
+            refreshControls()
         case (.enter,.clear): code.removeAll()
         case (.enter,.connect): open(.sender)
         case (_,.reveal) where needsPermission:

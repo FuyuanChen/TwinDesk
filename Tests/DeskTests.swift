@@ -32,6 +32,7 @@ struct DeskTests {
         DispatchQueue.main.asyncAfter(deadline:.now()+16) { fail("timeout") }
         DispatchQueue.main.async {
             precondition(a.mode == .desktop && b.mode == .desktop)
+            sideTest()
             displayTest()
             let usb = CableRoute.loopback(UInt16.random(in:39000...40999))
             b.pair(.receiver,route:usb,invite:invitation)
@@ -47,6 +48,51 @@ struct DeskTests {
             }
         }
         RunLoop.main.run()
+    }
+    static func sideTest() {
+        let suite = "local.twindesk.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func makeDesk() -> TestDesk {
+            TestDesk(frame: NSRect(origin: .zero, size: Desk.size), defaults: defaults)
+        }
+        let desk = makeDesk()
+        func choices() -> [Button] {
+            desk.buttons.filter { $0.action == .place(.left) || $0.action == .place(.right) }
+        }
+        precondition(desk.desktopSide == .right && choices().isEmpty)
+        desk.role = .receiver // Previously used as B on this Mac.
+        desk.act(.join)
+        precondition(desk.role == .sender && choices().count == 2)
+        precondition(choices().filter { $0.primary }.map { $0.action } == [.place(.right)])
+        desk.type("0")
+        desk.act(.place(.left))
+        desk.type("2")
+        precondition(desk.scene == .enter && desk.code == Array("02".utf8) && desk.desktop == nil)
+        precondition(choices().filter { $0.primary }.map { $0.action } == [.place(.left)])
+        precondition(makeDesk().desktopSide == .left)
+        desk.scene = .waiting
+        desk.act(.place(.right))
+        precondition(choices().isEmpty && desk.desktopSide == .left)
+        desk.scene = .live
+        desk.active = false
+        desk.act(.place(.right))
+        precondition(desk.desktopSide == .left)
+        desk.active = true
+        desk.act(.place(.right))
+        precondition(desk.scene == .live && choices().count == 2 && makeDesk().desktopSide == .right)
+        desk.role = .receiver
+        desk.act(.place(.left))
+        precondition(choices().isEmpty && desk.desktopSide == .right)
+        desk.scene = .consent
+        desk.act(.place(.left))
+        precondition(choices().isEmpty && desk.scene == .consent && desk.desktop == nil)
+        desk.end()
+        desk.act(.toggleMode)
+        desk.act(.join)
+        desk.act(.place(.left))
+        precondition(choices().isEmpty && desk.mode == .window && makeDesk().desktopSide == .right)
+        print("PASS: only desktop A can place B before or after pairing, preserving digits and side")
     }
     static func displayTest() {
         let desk = TestDesk(frame: NSRect(origin: .zero, size: Desk.size))
