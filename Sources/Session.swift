@@ -2,8 +2,7 @@ import Foundation
 import Network
 import Security
 
-// Only this type creates network objects. There is no discovery, browser,
-// arbitrary host field, or retry on a different interface.
+// Both discovery and TLS must use the one selected USB interface.
 struct CableRoute {
     let link: USBLink
     let nic: NWInterface
@@ -11,8 +10,7 @@ struct CableRoute {
     let port: NWEndpoint.Port
 
     init?(_ link: USBLink) {
-        guard USBLink.available() == [link],
-              Invitation.linkBytes(link.address) != nil else { return nil }
+        guard USBLink.available() == [link] else { return nil }
         self.init(checked: link, port: 41874)
     }
 
@@ -31,13 +29,15 @@ struct CableRoute {
         #endif
         return USBLink.available() == [link]
     }
-    func destination(for invite: Invitation) -> IPv4Address? {
+    func destination(for remote: IPv4Address) -> IPv4Address? {
+        guard remote.interface?.index == nic.index else { return nil }
         #if LAB_TESTING
-        if nic.type == .loopback { return local }
+        if nic.type == .loopback { return remote.rawValue == local.rawValue ? local : nil }
         #endif
-        guard invite.address != link.address, let v4 = IPv4Address(invite.address),
-              v4.isLinkLocal else { return nil }
-        return IPv4Address(v4.rawValue, nic)
+        let bytes = Array(remote.rawValue)
+        guard remote.isLinkLocal, remote.rawValue != local.rawValue,
+              bytes[2] > 0, bytes[2] < 255 else { return nil }
+        return remote
     }
     #if LAB_TESTING
     static func loopback(_ port: UInt16) -> CableRoute {
@@ -60,11 +60,11 @@ struct CableRoute {
             !path.usesInterfaceType(.loopback)
     }
 
-    func parameters(_ invite: Invitation, role: Role) -> NWParameters {
+    func parameters(_ psk: Data, role: Role) -> NWParameters {
         let tls = NWProtocolTLS.Options()
         let options = tls.securityProtocolOptions
-        let key = invite.key.withUnsafeBytes { DispatchData(bytes: $0) }
-        let id = Data("twinkit-window-v1".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
+        let key = psk.withUnsafeBytes { DispatchData(bytes: $0) }
+        let id = Data("twindesk-usb-v2".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
         sec_protocol_options_add_pre_shared_key(options, key as __DispatchData, id as __DispatchData)
         // Network.framework's external PSK suite uses the TLS 1.2 PSK profile.
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
@@ -96,6 +96,7 @@ final class Session {
     let route: CableRoute
     let role: Role
     private var gate: Gate
+    private var discovery: Discovery?
     private var listener: NWListener?
     private var connection: NWConnection?
     private var peer: IPv4Address?
@@ -121,17 +122,28 @@ final class Session {
         timer.schedule(deadline:.now() + 1, repeating:1)
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
-        let p = route.parameters(invite, role:role)
+        let ephemeral = PairingKey()
+        let probe = Discovery(route: route, role: role, publicKey: ephemeral.publicKey)
+        discovery = probe
+        deadline = now + (role == .receiver ? 180 : 15)
+        probe.start(found: { [weak self] address, key in
+            guard let self, !self.ended, self.peer == nil else { return }
+            guard self.now <= self.deadline, self.route.current,
+                  let dst = self.route.destination(for: address), key != ephemeral.publicKey,
+                  let psk = try? ephemeral.sessionKey(peer: key, invitation: invite, role: self.role)
+            else { return self.stop("USB 配对请求无效或已过期，请重新生成配对码") }
+            self.peer = dst
+            self.connect(dst, using: self.route.parameters(psk, role: self.role))
+        }, failed: { [weak self] reason in self?.stop(reason) })
+        if !ended && role == .receiver { update(.listening) }
+    }
+
+    private func connect(_ dst: IPv4Address, using p: NWParameters) {
+        deadline = now + 20
         if role == .sender {
-            guard let dst = route.destination(for: invite) else { return stop("请使用另一台 Mac 显示的配对码") }
-            peer = dst
             attach(NWConnection(host:.ipv4(dst),port:route.port,using:p))
             return
         }
-        #if !LAB_TESTING
-        guard invite.address == route.link.address else { return stop("请重新生成配对码") }
-        #endif
-        deadline = now + 180
         do {
             let l = try NWListener(using:p)
             listener = l
@@ -143,13 +155,15 @@ final class Session {
                 switch state {
                 case .ready:
                     guard l.port == self.route.port else { return self.stop("端口绑定失败") }
-                    self.update(.listening)
+                    self.discovery?.readyToReply()
                 case .failed: self.stop("无法在 USB 接口等待连接，请检查网络权限或端口占用")
                 default: break
                 }
             }
             l.newConnectionHandler = { [weak self] c in
                 guard let self, !self.ended, self.connection == nil else { c.cancel(); return }
+                self.discovery?.stop()
+                self.discovery = nil
                 self.listener?.cancel()
                 self.listener = nil
                 self.attach(c)
@@ -180,7 +194,7 @@ final class Session {
                 print("Loopback connection error:",err)
                 #endif
                 switch err {
-                case .tls: self.stop("配对验证失败，请重新生成配对码")
+                case .tls: self.stop("配对验证失败，请在 B 端重新生成 6 位配对码")
                 default: self.stop("无法连接，请检查 USB、网络授权和对端窗口")
                 }
             case .waiting where self.connected, .cancelled:
@@ -248,6 +262,9 @@ final class Session {
     private func tick() {
         guard !ended else { return }
         guard route.current else { return stop("USB 接口已断开或改变") }
+        if now > deadline, peer == nil, role == .sender {
+            return stop("未发现 B 端，请核对版本、USB 连接和两端的本地网络权限")
+        }
         if now > deadline { return stop(gate.stage == .live ? "对端无响应，已断开" : "配对超时，请重新开始") }
         incoming = 0
         if gate.stage == .live { write(.heartbeat) }
@@ -255,6 +272,7 @@ final class Session {
     func stop(_ reason: String = "会话已结束") {
         guard !ended else { return }
         ended = true
+        discovery?.stop(); discovery = nil
         timer?.cancel(); timer = nil
         listener?.cancel(); listener = nil
         connection?.forceCancel(); connection = nil

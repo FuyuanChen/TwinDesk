@@ -43,6 +43,7 @@ class Desk: NSView {
     var interfaceName = ""
     private var session: Session?
     private var tracking: NSTrackingArea?
+    private var permissionTimer: Timer?
     var hasPermission: Bool { CGPreflightPostEventAccess() }
     private(set) var needsPermission = false
     private var receiverSetup: Bool {
@@ -73,8 +74,22 @@ class Desk: NSView {
         super.viewDidMoveToWindow()
         refreshControls()
     }
-    func refreshControls() {
-        needsPermission = receiverSetup && !hasPermission
+    deinit { permissionTimer?.invalidate() }
+
+    func refreshControls(permissionOnly: Bool = false) {
+        if !receiverSetup {
+            permissionTimer?.invalidate()
+            permissionTimer = nil
+        } else if permissionTimer == nil {
+            // Use the default run loop mode so a permission update can't
+            // replace native buttons while AppKit is tracking a press.
+            permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                self?.refreshControls(permissionOnly: true)
+            }
+        }
+        let missing = receiverSetup && !hasPermission
+        guard !permissionOnly || missing != needsPermission else { return }
+        needsPermission = missing
         needsDisplay = true
         guard let window else { return }
         for control in subviews.compactMap({ $0 as? DeskButton }) { control.removeFromSuperview() }
@@ -98,7 +113,9 @@ class Desk: NSView {
         act(button.spec.action)
     }
     func regainedFocus() {
-        if receiverSetup { refreshControls() }
+        guard receiverSetup else { return }
+        refreshControls(permissionOnly: true)
+        needsDisplay = true // Reveal the code again after returning from Settings.
     }
     var buttons: [Button] {
         func b(_ x: Int,_ y: Int,_ w: Int,_ txt: String,_ action: Action,_ primary: Bool = false) -> Button {
@@ -150,13 +167,13 @@ class Desk: NSView {
         if scene != .home { end("系统会话或显示器状态已变化，请重新配对") }
     }
     private func open(_ role: Role) {
+        guard let invite = role == .receiver ? Invitation() : Invitation(raw:code) else {
+            issue = "请完整输入 B 端显示的 \(Invitation.length) 位数字"
+            return
+        }
         let found = USBLink.available()
         guard found.count == 1, let link = found.first, let route = CableRoute(link) else {
             issue = USBLink.connectionHint()
-            return
-        }
-        guard let invite = role == .receiver ? Invitation(address:link.address) : Invitation(raw:code) else {
-            issue = "配对码不完整或有误，请对照 B 端窗口检查"
             return
         }
         pair(role,route:route,invite:invite)
@@ -224,9 +241,9 @@ class Desk: NSView {
                let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
             }
-            refreshControls()
+            refreshControls(permissionOnly: true)
         case (.consent,.allow) where mode == .desktop:
-            guard hasPermission else { return refreshControls() }
+            guard hasPermission else { return refreshControls(permissionOnly: true) }
             let size = CGDisplayBounds(CGMainDisplayID()).size
             guard let width = UInt16(exactly: size.width),
                   let height = UInt16(exactly: size.height) else {
@@ -310,18 +327,20 @@ class Desk: NSView {
     override func keyDown(with e: NSEvent) {
         guard foreground else { return }
         if e.keyCode == 53 { end(); return }
-        guard !e.isARepeat, e.modifierFlags.intersection([.command,.control,.option,.function]).isEmpty,
-              let chars = e.characters, chars.utf8.count == 1, let byte = chars.utf8.first else { return }
+        guard !e.isARepeat, e.modifierFlags.intersection([.command,.control,.option,.function]).isEmpty else { return }
+        guard let chars = e.characters, chars.utf8.count == 1, let byte = chars.utf8.first else {
+            if scene == .enter { issue = "配对码只能输入数字 0 到 9"; needsDisplay = true }
+            return
+        }
         if scene == .enter {
             issue = ""
             switch byte {
             case 127,8: if !code.isEmpty { code.removeLast() }
-            case 13,10: act(.connect)
-            case 32,45: break
-            default:
-                let ascii = (97...122).contains(byte) ? byte-32 : byte
-                if code.count < 30, Invitation.alphabet.contains(ascii) { code.append(ascii) }
-                else { issue = "请按顺序输入 30 位配对码，不含 I、O、0、1" }
+            case 13,10,3: act(.connect)
+            case 48...57:
+                if code.count < Invitation.length { code.append(byte) }
+                else { issue = "配对码已填满，按退格键可修改" }
+            default: issue = "配对码只能输入数字 0 到 9"
             }
             needsDisplay = true
         } else if mode == .window, scene == .live, role == .sender, let s = Sample.symbol(for:byte) {

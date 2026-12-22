@@ -18,13 +18,15 @@ compile Sources/Model.swift Sources/DesktopOutput.swift Tests/DesktopOutputTests
 "$d/model"
 "$d/input"
 "$d/output"
-compile Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Tests/RouteTests.swift -o "$d/route"
+compile Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Sources/Discovery.swift Tests/RouteTests.swift -o "$d/route"
 "$d/route"
 if [[ "${1:-}" == "--loopback" ]]; then
-    base=(Sources/USBLink.swift Sources/Model.swift Sources/Session.swift)
+    base=(Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Sources/Discovery.swift)
+    compile -D LAB_TESTING "${base[@]}" Tests/DiscoveryTests.swift -o "$d/discovery"
     compile -D LAB_TESTING "${base[@]}" Tests/LinkTests.swift -o "$d/link"
     compile -D LAB_TESTING "${base[@]}" Tests/DesktopLinkTests.swift -o "$d/desktop"
     compile -D LAB_TESTING "${base[@]}" Sources/Desktop*.swift Sources/Desk.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
+    "$d/discovery"
     "$d/link"
     "$d/desktop"
     "$d/views"

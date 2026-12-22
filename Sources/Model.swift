@@ -1,40 +1,35 @@
 import Foundation
 import CryptoKit
 
-// An invitation is entered by hand. Four symbols identify a 169.254/16
-// endpoint and carry a typo check. The other 26 are a random, single-use PSK.
+// Only the six decimal digits are typed. Peer addresses and ephemeral
+// public keys are exchanged on the selected USB interface.
 struct Invitation {
-    static let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZ23456789".utf8)
-    static func linkBytes(_ address: String) -> (Int,Int)? {
-        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4, parts[0] == "169", parts[1] == "254",
-              let x = UInt8(parts[2]), let y = UInt8(parts[3]), x > 0, x < 255,
-              address == "169.254.\(x).\(y)" else { return nil }
-        return (Int(x),Int(y))
-    }
-    let address: String
+    static let length = 6
     let raw: [UInt8]
-    var key: Data { Data(SHA256.hash(data: Data("TwinDesk Lab v1/".utf8) + Data(raw))) }
-    static func checksum(_ octets: Int, _ token: [UInt8]) -> Int {
-        let bytes = [UInt8(octets >> 8),UInt8(octets & 255)] + token
-        return Int(Array(SHA256.hash(data: Data(bytes)))[0] & 15)
-    }
-    init?(address: String) {
-        guard let (x,y) = Self.linkBytes(address) else { return nil }
-        let token = (0..<26).map { _ in Self.alphabet.randomElement()! }
-        let n = (x << 8) | y
-        let bits = n | (Self.checksum(n,token) << 16)
-        self.address = address
-        self.raw = [15,10,5,0].map { Self.alphabet[(bits >> $0) & 31] } + token
+
+    init() {
+        var rng = SystemRandomNumberGenerator()
+        raw = (0..<Self.length).map { _ in UInt8.random(in: 48...57, using: &rng) }
     }
     init?(raw: [UInt8]) {
-        guard raw.count == 30, raw.allSatisfy(Self.alphabet.contains) else { return nil }
-        let bits = raw.prefix(4).reduce(0) { ($0 << 5) | Self.alphabet.firstIndex(of:$1)! }
-        let n = bits & 65535
-        let address = "169.254.\(n >> 8).\(n & 255)"
-        guard Self.linkBytes(address) != nil, bits >> 16 == Self.checksum(n,Array(raw.dropFirst(4))) else { return nil }
-        self.address = address
+        guard raw.count == Self.length, raw.allSatisfy({ (48...57).contains($0) }) else { return nil }
         self.raw = raw
+    }
+}
+
+// A new X25519 key pair belongs to one invitation, never to a device.
+// The wire carries only the public keys. TLS verifies the derived PSK.
+struct PairingKey {
+    private let local = Curve25519.KeyAgreement.PrivateKey()
+    var publicKey: Data { local.publicKey.rawRepresentation }
+
+    func sessionKey(peer: Data, invitation: Invitation, role: Role) throws -> Data {
+        let remote = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: peer)
+        let shared = try local.sharedSecretFromKeyAgreement(with: remote)
+        let ordered = role == .sender ? publicKey + peer : peer + publicKey
+        let key = shared.hkdfDerivedSymmetricKey(using: SHA256.self,
+            salt: Data("TwinDesk USB v2".utf8), sharedInfo: ordered + Data(invitation.raw), outputByteCount: 32)
+        return key.withUnsafeBytes { Data($0) }
     }
 }
 

@@ -13,29 +13,24 @@ struct ModelTests {
     }
 
     static func invitations() {
-        for endpoint in ["169.254.1.0", "169.254.42.17", "169.254.254.255"] {
-            guard let original = Invitation(address: endpoint),
-                  let decoded = Invitation(raw: original.raw) else { fatalError("Invitation round-trip") }
-            precondition(decoded.address == endpoint && decoded.raw.count == 30)
-            precondition(decoded.key == original.key && decoded.key.count == 32)
-            precondition(Invitation(raw: Array(original.raw.dropLast())) == nil)
-            precondition(Invitation(raw: original.raw + [65]) == nil)
-            var damaged = original.raw
-            damaged[9] = 0
-            precondition(Invitation(raw: damaged) == nil)
-            // Change only the first checksum bit, leaving the endpoint and token alone.
-            let first = Invitation.alphabet.firstIndex(of: original.raw[0])!
-            damaged = original.raw
-            damaged[0] = Invitation.alphabet[first ^ 16]
-            precondition(Invitation(raw: damaged) == nil)
+        for _ in 0..<100 {
+            let random = Invitation()
+            precondition(random.raw.count == 6 && random.raw.allSatisfy { (48...57).contains($0) })
+            precondition(Invitation(raw: random.raw)?.raw == random.raw)
         }
-        for address in ["", "localhost", "::1", "10.0.0.1", "169.253.1.1", "169.254.0.1",
-                        "169.254.255.1", "169.254.1.256", "169.254.1.-1", "169.254.01.2",
-                        "169.254.1.2 ", "169.254..1", "169.254.2.1.1"] {
-            precondition(Invitation(address: address) == nil)
+        for bad in ["", "12345", "0000000", "12345X", "12 345", "１２３４５６", "123456789012345678901234567890"] {
+            precondition(Invitation(raw: Array(bad.utf8)) == nil)
         }
-        precondition(Invitation(raw: Array(repeating: 65, count: 30)) == nil)
-        print("PASS: invitations, canonical addressing and invalid codes")
+        let pin = Invitation(raw: Array("000012".utf8))!
+        let other = Invitation(raw: Array("000013".utf8))!
+        let a = PairingKey(), b = PairingKey()
+        let secret = try! a.sessionKey(peer: b.publicKey, invitation: pin, role: .sender)
+        let expected = try! b.sessionKey(peer: a.publicKey, invitation: pin, role: .receiver)
+        precondition(secret == expected && secret.count == 32)
+        precondition(secret != (try! a.sessionKey(peer:b.publicKey, invitation:other, role:.sender)))
+        precondition(secret != (try! PairingKey().sessionKey(peer:b.publicKey, invitation:pin, role:.sender)))
+        precondition((try? a.sessionKey(peer:Data(), invitation:pin, role:.sender)) == nil)
+        print("PASS: six digits, leading zeros, invalid input, ephemeral session key agreement")
     }
 
     static func frames() {

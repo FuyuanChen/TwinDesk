@@ -20,61 +20,86 @@ struct DeskTests {
     static let a = TestDesk(frame:NSRect(origin:.zero,size:Desk.size))
     static let b = TestDesk(frame:NSRect(origin:.zero,size:Desk.size))
     static let route = CableRoute.loopback(UInt16.random(in:30000...33000))
-    static let invitation = Invitation(address:"169.254.55.4")!
+    static let invitation = Invitation()
     static func fail(_ s:String) -> Never { print("FAIL:",s,a.issue,b.issue); exit(1) }
     static func until(_ check:@escaping ()->Bool, then action:@escaping ()->Void) {
         if check() { action(); return }
         DispatchQueue.main.asyncAfter(deadline:.now()+0.02) { until(check,then:action) }
     }
     static func main() {
-        DispatchQueue.main.asyncAfter(deadline:.now()+12) { fail("timeout") }
+        DispatchQueue.main.asyncAfter(deadline:.now()+16) { fail("timeout") }
         DispatchQueue.main.async {
             precondition(a.mode == .desktop && b.mode == .desktop)
             let usb = CableRoute.loopback(UInt16.random(in:39000...40999))
             b.pair(.receiver,route:usb,invite:invitation)
             until({ b.scene == .showing }) {
-                precondition(b.code == invitation.raw && b.needsPermission)
+                precondition(b.code.count == 6 && b.code == invitation.raw && b.needsPermission)
                 b.active = false
                 b.lostFocus()
                 precondition(b.scene == .showing && b.code == invitation.raw)
                 b.active = true
                 b.regainedFocus()
                 a.pair(.sender,route:usb,invite:invitation)
-                until({ b.scene == .consent && a.scene == .waiting }) {
-                    precondition(!b.buttons.contains { $0.action == .allow })
-                    b.act(.allow)
-                    precondition(b.scene == .consent && b.desktop == nil)
-                    b.active = false
-                    b.lostFocus()
-                    b.granted = true
-                    b.act(.allow)
-                    precondition(b.desktop == nil && b.scene == .consent)
-                    b.active = true
-                    b.regainedFocus()
-                    precondition(b.buttons.contains { $0.action == .allow } && b.desktop == nil)
-                    b.end()
-                    until({ a.scene == .home }) {
-                        print("PASS: B shows code without event access, stays paired in Settings and requires foreground approval")
-                        windowTest()
-                    }
-                }
+                until({ b.scene == .consent && a.scene == .waiting }, then: permissionTest)
             }
         }
         RunLoop.main.run()
+    }
+    static func permissionTest() {
+        precondition(b.code.isEmpty && !b.buttons.contains { $0.action == .allow })
+        b.act(.allow)
+        precondition(b.scene == .consent && b.desktop == nil)
+        b.active = false
+        b.lostFocus()
+        b.granted = true
+        until({ !b.needsPermission }) {
+            precondition(b.buttons.contains { $0.action == .allow })
+            b.act(.allow)
+            precondition(b.desktop == nil && b.scene == .consent)
+            b.active = true
+            b.regainedFocus()
+            precondition(b.buttons.contains { $0.action == .allow } && b.desktop == nil)
+            // Catch revocation between the last timer tick and approval.
+            b.granted = false
+            b.act(.allow)
+            precondition(b.needsPermission && b.desktop == nil && b.scene == .consent)
+            b.granted = true
+            until({ !b.needsPermission }) {
+                precondition(b.scene == .consent && b.desktop == nil && a.scene == .waiting)
+                b.end()
+                until({ a.scene == .home }) {
+                    print("PASS: B updates permissions in background and foreground, still requiring manual approval")
+                    windowTest()
+                }
+            }
+        }
     }
     static func windowTest() {
         a.act(.toggleMode)
         b.act(.toggleMode)
         precondition(a.mode == .window && b.mode == .window)
         a.act(.join)
-        a.type("v",flags:.command)
-        a.type("PASTE")
+        a.type("1",flags:.command)
+        a.type("2",repeatKey:true)
+        a.type("123456")
+        a.type("５")
+        a.type("-")
+        a.type("a")
         precondition(a.code.isEmpty)
-        for byte in invitation.raw { a.type(String(UnicodeScalar(byte)).lowercased()) }
+        a.type("0")
+        a.type("\r")
+        precondition(a.scene == .enter && !a.issue.isEmpty)
+        for digit in "12345" { a.type(String(digit)) }
+        a.type("6")
+        precondition(a.code == Array("012345".utf8) && !a.issue.isEmpty)
+        a.type("\u{7f}")
+        precondition(a.code == Array("01234".utf8))
+        a.act(.clear)
+        for byte in invitation.raw { a.type(String(UnicodeScalar(byte))) }
         precondition(a.code == invitation.raw)
         a.act(.clear)
         precondition(a.code.isEmpty)
-        print("PASS: manual code and shortcut rejection")
+        print("PASS: six ASCII digits, leading zero, length, backspace, invalid characters and shortcuts")
         b.pair(.receiver,route:route,invite:invitation)
         until({b.scene == .showing}) {
             a.pair(.sender,route:route,invite:invitation)
@@ -114,7 +139,7 @@ struct DeskTests {
                     precondition(b.surface.pad.lines == [""])
                     print("PASS: focus loss disconnects peer and clears both pads")
                     a.scene = .enter
-                    a.type("a")
+                    a.type("0")
                     a.type("",key:53)
                     precondition(a.scene == .home && a.code.isEmpty)
                     print("PASS: escape clears state")

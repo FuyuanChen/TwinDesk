@@ -12,3 +12,8 @@ xcuserdata/
 *.log
 .env
 .env.*
+*.p12
+*.pfx
+*.key
+*.pem
+*.keychain-db

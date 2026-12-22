@@ -15,14 +15,17 @@ struct RouteTests {
         }
         let link = local[0]
         guard let route = CableRoute(link), route.current else { fatalError("Scoped adapter unavailable") }
-        let own = Invitation(address:link.address)!
-        precondition(route.destination(for:own) == nil)
+        precondition(route.destination(for:route.local) == nil)
         let example = link.address == "169.254.24.28" ? "169.254.27.33" : "169.254.24.28"
-        let sample = Invitation(address:example)!
-        guard let dst = route.destination(for:sample) else { fatalError("No scoped destination") }
-        precondition(dst.interface?.name == link.name && dst.rawValue == IPv4Address(example)?.rawValue)
-        for role:Role in [.sender,.receiver] {
-            let p = route.parameters(role == .sender ? sample : own,role:role)
+        let sample = IPv4Address(example)!
+        guard let dst = route.destination(for: IPv4Address(sample.rawValue, route.nic)!) else { fatalError("No scoped destination") }
+        precondition(dst.interface?.name == link.name && dst.rawValue == sample.rawValue)
+        precondition(route.destination(for: sample) == nil)
+        for invalid in ["10.0.0.1", "169.254.0.9", "169.254.255.3"] {
+            precondition(route.destination(for: IPv4Address(IPv4Address(invalid)!.rawValue, route.nic)!) == nil)
+        }
+        for role: Role in [.sender,.receiver] {
+            let p = route.parameters(Data(repeating: 7, count: 32), role:role)
             precondition(p.requiredInterface?.name == link.name)
             precondition(p.requiredInterface?.index == Int(link.index))
             precondition(!p.includePeerToPeer && p.preferNoProxies && p.acceptLocalOnly)

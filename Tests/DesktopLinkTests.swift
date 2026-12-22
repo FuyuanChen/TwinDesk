@@ -36,7 +36,7 @@ struct DesktopLinkTests {
 
     static func connect(_ sender: Mode, _ receiver: Mode, then next: @escaping () -> Void) {
         let route = CableRoute.loopback(UInt16.random(in: 33100...38999))
-        let invite = Invitation(address: "169.254.12.34")!
+        let invite = Invitation()
         let a = Session(route: route, role: .sender, mode: sender)
         let b = Session(route: route, role: .receiver, mode: receiver)
         let size = CGSize(width: 1440, height: 900)

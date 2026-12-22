@@ -86,7 +86,7 @@ enum Paint {
         if v.window == nil { for b in v.buttons { button(b, in:b.rect, highlighted:false) } }
         if !v.issue.isEmpty { center(v.issue,459,14,C(0xffb791),.medium) }
         else if v.needsPermission && v.scene != .opening {
-            center("尚未获得键鼠控制权限。若开关已打开，请在辅助功能列表中重新添加当前应用。",459,14,C(0xffb791),.medium)
+            center("若开关已打开，请从「辅助功能」列表移除旧版 TwinDesk Lab，再添加访达中显示的当前应用。",459,14,C(0xffb791),.medium)
         }
         else if v.scene == .home {
             center(desktop ? "B 端需要「辅助功能」权限。仅与身边可信的 Mac 配对。" : "两端都需要确认。只在测试窗口里输入，请使用示例文字。",459,14,dim)
@@ -121,11 +121,11 @@ enum Paint {
     private static func pairing(_ v:Desk) {
         let title: String, hint: String
         switch v.scene {
-        case .enter: title = "在 A 端输入配对码"; hint = "按 B 端显示的顺序键入 30 位字符，可忽略空格和大小写。"
+        case .enter: title = "在 A 端输入配对码"; hint = "按顺序键入 B 端显示的 \(Invitation.length) 位数字，包括开头的 0。"
         case .opening: title = "正在准备 USB 连接"; hint = "仅在选定的 USB 接口等待。"
         case .showing where v.needsPermission:
             title = "配对码已生成，请先授权控制这台 Mac"
-            hint = "打开辅助功能设置，允许 TwinDesk Lab 后返回此窗口。配对码 3 分钟内有效。"
+            hint = "请在辅助功能设置中允许 TwinDesk Lab。授权状态会自动更新，配对码 3 分钟内有效。"
         case .showing: title = "在 A 端输入下方配对码"; hint = "配对码仅本次有效，3 分钟后失效。请让本窗口保持在前台。"
         case .dialing: title = "正在连接 B 端"; hint = "检查两端的 USB 连接和本地网络权限。"
         case .waiting: title = "请在 B 端确认"; hint = "已完成加密验证。对方确认前不会发送键鼠输入。"
@@ -145,18 +145,17 @@ enum Paint {
                 center("返回本窗口查看配对码",263,19,mint,.medium)
                 return
             }
-            for i in 0..<6 {
-                let x = 60 + 132*CGFloat(i)
-                let active = v.scene == .enter && v.code.count/5 == i
-                rect(R(x:x,y:247,width:120,height:68),10,panel,stroke:active ? mint : edge,thickness:active ? 1.8 : 1)
-                for j in 0..<5 {
-                    let k = i*5+j
-                    let filled = k < v.code.count
-                    let character = filled ? String(UnicodeScalar(v.code[k])) : (k == v.code.count ? "_" : "·")
-                    label(character,x+10+20*CGFloat(j),265,20,24,filled ? ink : (active ? mint : dim),.medium,.center,true)
-                }
+            let start = v.bounds.midX - (CGFloat(Invitation.length) * 80 - 12) / 2
+            for i in 0..<Invitation.length {
+                let x = start + CGFloat(i) * 80
+                let active = v.scene == .enter && v.code.count == i
+                rect(R(x:x,y:239,width:68,height:76),10,panel,stroke:active ? mint : edge,thickness:active ? 1.8 : 1)
+                let filled = i < v.code.count
+                let digit = filled ? String(UnicodeScalar(v.code[i])) : (active ? "_" : "·")
+                label(digit,x,255,68,34,filled ? ink : (active ? mint : dim),.medium,.center,true)
             }
-            center(v.scene == .enter ? "已输入  \(v.code.count) / 30" : "配对完成后请在此确认请求",333,14,dim)
+            let progress = v.code.count == Invitation.length ? "按回车键请求连接" : "已输入  \(v.code.count) / \(Invitation.length)"
+            center(v.scene == .enter ? progress : "收到连接请求后，请在这里确认",333,14,dim)
         } else {
             laptop(277,245,mint,true)
             for i in 0...7 { dot(397+CGFloat(i)*15,278,5,i<4 ? mint : ice) }

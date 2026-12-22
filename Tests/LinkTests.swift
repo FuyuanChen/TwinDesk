@@ -6,7 +6,7 @@ import Darwin
 struct LinkTests {
     static var a: Session!
     static var b: Session!
-    static let invite = Invitation(address: "169.254.32.21")!
+    static let invite = Invitation(raw: Array("000042".utf8))!
     static var got = [Frame]()
     static var aLive = false
     static var allowed = false
@@ -26,7 +26,7 @@ struct LinkTests {
             switch u {
             case .listening:
                 print("PASS: loopback listener")
-                a.start(negative ? Invitation(address:invite.address)! : invite)
+                a.start(negative ? Invitation(raw: Array("000043".utf8))! : invite)
             case .prompt:
                 if negative { fail("wrong invitation reached prompt") }
                 a.send(.point(500,500))

@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
+identity="${CODE_SIGN_IDENTITY:-$(cat Tools/release-signing.sha1)}"
 dest="${1:-$PWD/build}"
 mkdir -p "$dest"
 dest="$(cd "$dest" && pwd -P)"
@@ -23,7 +24,7 @@ cp Resources/Info.plist "$stage/Contents/Info.plist"
 cp Resources/AppIcon.icns "$stage/Contents/Resources/"
 /usr/bin/xcrun lipo -create "$scratch/arm64" "$scratch/x86_64" -output "$stage/Contents/MacOS/TwinDeskLab"
 /usr/bin/plutil -lint "$stage/Contents/Info.plist"
-/usr/bin/codesign --sign "${CODE_SIGN_IDENTITY:--}" --timestamp=none "$stage"
+/usr/bin/codesign --sign "$identity" --timestamp=none "$stage"
 /usr/bin/codesign --verify --strict --all-architectures "$stage"
 /usr/bin/ditto "$stage" "$app"
 echo "$app"
