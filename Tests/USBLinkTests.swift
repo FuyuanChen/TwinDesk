@@ -1,0 +1,55 @@
+import Darwin
+
+@main
+struct USBLinkTests {
+    static func main() {
+        // All addresses, names and indices here are synthetic fixtures.
+        typealias Path = USBLink.NCMPath
+        let ready = UInt32(IFF_UP | IFF_RUNNING | IFF_BROADCAST | IFF_MULTICAST)
+        let device = Path(driver: "AppleUSBDeviceNCMData", provider: "IOUSBDeviceInterface", hostVendor: nil)
+        let host = Path(driver: "AppleUSBNCMData", provider: "IOUSBHostInterface", hostVendor: 0x05ac)
+        func pick(_ path: Path?, name: String = "en77", index: UInt32 = 29,
+                  flags: UInt32? = nil, ip: UInt32 = 0xa9fe1234) -> USBLink? {
+            USBLink.candidate(name: name, index: index, flags: flags ?? ready, ipv4: ip, path: path)
+        }
+        let baseline = USBLink(name: "en77", index: 29, address: "169.254.18.52")
+        precondition(pick(device) == baseline && pick(host) == baseline)
+        precondition(pick(host, name: "en15", index: 51)?.index == 51)
+        for ip: UInt32 in [0xA9FE0100, 0xA9FEFEFF] {
+            precondition(pick(device, ip: ip) != nil)
+        }
+        for ip: UInt32 in [0, 0x7f000001, 0xc0a80101, 0xa9fd1234, 0xa9fe00ff, 0xa9feff00, 0xa9ff1234] {
+            precondition(pick(device, ip: ip) == nil)
+        }
+        for name in ["", "en", "en1x", "utun2", "bridge0", "awdl0", "lo0", "anpi1"] {
+            precondition(pick(device, name: name) == nil)
+        }
+        precondition(pick(host, index: 0) == nil)
+        for flags: UInt32 in [0, UInt32(IFF_UP), UInt32(IFF_RUNNING),
+                              ready | UInt32(IFF_LOOPBACK), ready | UInt32(IFF_POINTOPOINT)] {
+            precondition(pick(device, flags: flags) == nil)
+        }
+        precondition(pick(nil) == nil)
+        for source in [
+            Path(driver: "AppleThunderboltIPPort", provider: "AppleThunderboltIPService", hostVendor: nil),
+            Path(driver: "IOSkywalkLegacyEthernet", provider: "IOUserNetworkWLAN", hostVendor: nil),
+            Path(driver: "AppleUSBEthernetHostAQM", provider: host.provider, hostVendor: host.hostVendor),
+            Path(driver: "AppleUSBDeviceNCMControl", provider: device.provider, hostVendor: nil),
+            Path(driver: device.driver, provider: "IOPCIDevice", hostVendor: nil),
+            Path(driver: host.driver, provider: host.provider, hostVendor: nil),
+            Path(driver: host.driver, provider: host.provider, hostVendor: 0x0bda),
+            Path(driver: host.driver, provider: device.provider, hostVendor: nil)
+        ] {
+            precondition(pick(source) == nil)
+        }
+        print("PASS: synthetic USB NCM device and host filters")
+
+        // Local enumeration only. A disconnected machine legitimately returns [].
+        let links = USBLink.available()
+        for (offset, link) in links.enumerated() {
+            precondition(link.index > 0 && link.name.hasPrefix("en") && link.address.hasPrefix("169.254."))
+            precondition(!links.prefix(offset).contains(link))
+        }
+        print("PASS: local enumeration, candidate count = \(links.count)")
+    }
+}

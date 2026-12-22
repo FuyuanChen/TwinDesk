@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+ <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+ <key>CFBundleDisplayName</key><string>TwinDesk Lab</string>
+ <key>CFBundleExecutable</key><string>TwinDeskLab</string>
+ <key>CFBundleIconFile</key><string>AppIcon.icns</string>
+ <key>CFBundleIdentifier</key><string>local.twindesk.windowlab</string>
+ <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+ <key>CFBundleName</key><string>TwinDesk Lab</string>
+ <key>CFBundlePackageType</key><string>APPL</string>
+ <key>CFBundleShortVersionString</key><string>0.1.0</string>
+ <key>CFBundleVersion</key><string>1</string>
+ <key>LSMinimumSystemVersion</key><string>13.0</string>
+ <key>NSHighResolutionCapable</key><true/>
+ <key>NSLocalNetworkUsageDescription</key><string>通过直连的 USB 网络接口配对两台测试 Mac，仅在本应用前台测试区显示指针、点击及测试字符。</string>
+ <key>NSPrincipalClass</key><string>NSApplication</string>
+ <key>NSSupportsAutomaticTermination</key><false/>
+ <key>NSSupportsSuddenTermination</key><false/>
+</dict>
+</plist>

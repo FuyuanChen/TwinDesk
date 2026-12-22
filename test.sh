@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+d="$(mktemp -d "${TMPDIR:-/tmp}/TwinDeskTest.XXXXXXXX")"
+trap 'rm -rf -- "$d"' EXIT
+compile() {
+    /usr/bin/xcrun swiftc -swift-version 5 -warnings-as-errors -module-cache-path "${LAB_MODULE_CACHE:-$d/cache}" -target "$(uname -m)-apple-macos13.0" "$@"
+    if [[ -n "${CODE_SIGN_IDENTITY:-}" ]]; then
+        /usr/bin/codesign --force --sign "$CODE_SIGN_IDENTITY" --timestamp=none "${!#}"
+    fi
+    /usr/bin/codesign --verify --strict "${!#}"
+}
+compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"
+compile Sources/Model.swift Tests/ModelTests.swift -o "$d/model"
+"$d/usb"
+"$d/model"
+compile Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Tests/RouteTests.swift -o "$d/route"
+"$d/route"
+if [[ "${1:-}" == "--loopback" ]]; then
+    base=(Sources/USBLink.swift Sources/Model.swift Sources/Session.swift)
+    compile -D LAB_TESTING "${base[@]}" Tests/LinkTests.swift -o "$d/link"
+    compile -D LAB_TESTING "${base[@]}" Sources/Desk.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
+    "$d/link"
+    "$d/views"
+fi
