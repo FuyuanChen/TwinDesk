@@ -5,7 +5,20 @@ import Darwin
 
 @main
 struct DesktopLinkTests {
-    static let samples: [Frame] = [
+    // Replay A's real motion logic through the loopback connection, including
+    // the first reverse delta, return to A and a second entry on another row.
+    static func crossing() -> [Frame] {
+        var stream = DesktopStream(size: CGSize(width: 1440, height: 900), verticalFraction: 0, now: 0)
+        var frames = stream.begin([])
+        frames += stream.move(dx: -720, dy: 280, now: 1)
+        frames += stream.move(dx: 100, dy: 75, now: 1.2)
+        frames += stream.move(dx: -132, dy: 0, now: 1.3)
+        let expected: [Frame] = [.desktop(.move(20, 0)), .desktop(.move(120, 75)), .leave]
+        precondition(frames == expected)
+        return frames
+    }
+
+    static let samples: [Frame] = crossing() + [
         .desktop(.move(0, 480)), .desktop(.button(0, true, 1)),
         .desktop(.move(1439, 899)), .desktop(.button(0, false, 1)),
         .desktop(.scroll(-36, 11)), .desktop(.modifiers(8)),

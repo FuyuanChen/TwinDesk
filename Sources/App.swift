@@ -28,12 +28,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for n in [NSWorkspace.willSleepNotification,NSWorkspace.screensDidSleepNotification,NSWorkspace.sessionDidResignActiveNotification] {
             center.addObserver(self,selector:#selector(suspend),name:n,object:nil)
         }
-        NotificationCenter.default.addObserver(self, selector:#selector(suspend),
+        NotificationCenter.default.addObserver(self, selector:#selector(displaysChanged),
                                                name:NSApplication.didChangeScreenParametersNotification, object:nil)
         DistributedNotificationCenter.default().addObserver(self, selector:#selector(suspend),
             name:Notification.Name("com.apple.screenIsLocked"), object:nil, suspensionBehavior:.deliverImmediately)
     }
     @objc func suspend(_ note: Notification) { view.suspend() }
+    @objc func displaysChanged(_ note: Notification) { view.displaysChanged() }
     func windowDidBecomeKey(_ notification: Notification) {
         window.makeFirstResponder(view)
         view.regainedFocus()

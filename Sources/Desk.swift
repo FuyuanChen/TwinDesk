@@ -2,6 +2,11 @@ import AppKit
 
 enum Scene { case home, enter, opening, showing, dialing, waiting, consent, live }
 enum Action { case host, join, connect, allow, clear, stop, toggleMode, control, permissions, reveal }
+struct ReceiverDisplay: Equatable {
+    let id: CGDirectDisplayID
+    let bounds: CGRect
+    let rotation: Double
+}
 struct Button {
     let rect: NSRect
     let name: String
@@ -42,6 +47,11 @@ class Desk: NSView {
     var issue = ""
     var interfaceName = ""
     private var session: Session?
+    private var receiverDisplay: ReceiverDisplay?
+    var mainDisplay: ReceiverDisplay {
+        let id = CGMainDisplayID()
+        return ReceiverDisplay(id: id, bounds: CGDisplayBounds(id), rotation: CGDisplayRotation(id))
+    }
     private var tracking: NSTrackingArea?
     private var permissionTimer: Timer?
     var hasPermission: Bool { CGPreflightPostEventAccess() }
@@ -144,6 +154,7 @@ class Desk: NSView {
     func end(_ message: String = "") {
         let s = session
         session = nil
+        receiverDisplay = nil
         s?.update = { _ in }
         desktop?.stop()
         desktop = nil
@@ -166,6 +177,17 @@ class Desk: NSView {
     func suspend() {
         if scene != .home { end("系统会话或显示器状态已变化，请重新配对") }
     }
+    func displaysChanged() {
+        guard scene != .home else { return }
+        guard mode == .desktop else { return suspend() }
+        // A can rebuild its local layout. B's coordinates are tied to the
+        // original main display, even if its replacement has the same size.
+        if role == .sender {
+            desktop?.displaysChanged()
+        } else if let receiverDisplay, receiverDisplay != mainDisplay {
+            end("B 端主显示器已变化，请重新配对")
+        }
+    }
     private func open(_ role: Role) {
         guard let invite = role == .receiver ? Invitation() : Invitation(raw:code) else {
             issue = "请完整输入 B 端显示的 \(Invitation.length) 位数字"
@@ -182,6 +204,7 @@ class Desk: NSView {
         guard session == nil, foreground || (role == .receiver && mode == .desktop) else { return }
         interfaceName = route.link.name
         self.role = role
+        receiverDisplay = role == .receiver && mode == .desktop ? mainDisplay : nil
         if role == .receiver { scene = .opening; code = invite.raw }
         else { scene = .dialing; code.removeAll() }
         let s = Session(route:route,role:role,mode:mode)
@@ -244,9 +267,9 @@ class Desk: NSView {
             refreshControls(permissionOnly: true)
         case (.consent,.allow) where mode == .desktop:
             guard hasPermission else { return refreshControls(permissionOnly: true) }
-            let size = CGDisplayBounds(CGMainDisplayID()).size
-            guard let width = UInt16(exactly: size.width),
-                  let height = UInt16(exactly: size.height) else {
+            guard let display = receiverDisplay, display == mainDisplay,
+                  let width = UInt16(exactly: display.bounds.width), width > 1,
+                  let height = UInt16(exactly: display.bounds.height), height > 1 else {
                 return end("请检查主显示器后重新配对")
             }
             session?.approveDesktop(width: width, height: height)

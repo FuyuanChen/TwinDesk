@@ -86,7 +86,7 @@ enum Paint {
         if v.window == nil { for b in v.buttons { button(b, in:b.rect, highlighted:false) } }
         if !v.issue.isEmpty { center(v.issue,459,14,C(0xffb791),.medium) }
         else if v.needsPermission && v.scene != .opening {
-            center("若开关已打开，请从「辅助功能」列表移除旧版 TwinDesk Lab，再添加访达中显示的当前应用。",459,14,C(0xffb791),.medium)
+            center("若开关已打开，请按 ⌘Q 退出并重新打开 TwinDesk。仍未生效时，再移除旧授权并添加当前应用。",459,14,C(0xffb791),.medium)
         }
         else if v.scene == .home {
             center(desktop ? "B 端需要「辅助功能」权限。仅与身边可信的 Mac 配对。" : "两端都需要确认。只在测试窗口里输入，请使用示例文字。",459,14,dim)
@@ -109,7 +109,7 @@ enum Paint {
             label(i == 0 ? (desktop ? "接受键鼠控制" : "显示测试结果") : "使用这套键鼠",x+23,250,220,22,ink,.semibold)
             laptop(x+274,221,accent,i == 1)
             if desktop {
-                label(i == 0 ? "确认配对后，A 可以使用键盘和鼠标" : "鼠标移到主屏幕右边缘，稍停片刻，",x+23,306,367,15,dim)
+                label(i == 0 ? "确认配对后，A 可以使用键盘和鼠标" : "将鼠标移到本机所有屏幕的最右侧，",x+23,306,367,15,dim)
                 label(i == 0 ? "操作这台 Mac 的桌面和应用。" : "就能操作右侧的 Mac B。",x+23,331,367,15,dim)
             } else {
                 label(i == 0 ? "确认后，窗口会显示 A 端移来的指针，" : "在测试区从左向右移动鼠标，",x+23,306,367,15,dim)
@@ -125,7 +125,7 @@ enum Paint {
         case .opening: title = "正在准备 USB 连接"; hint = "仅在选定的 USB 接口等待。"
         case .showing where v.needsPermission:
             title = "配对码已生成，请先授权控制这台 Mac"
-            hint = "请在辅助功能设置中允许 TwinDesk Lab。授权状态会自动更新，配对码 3 分钟内有效。"
+            hint = "请在辅助功能设置中允许 TwinDesk Lab。配对码 3 分钟内有效，重启后请重新生成。"
         case .showing: title = "在 A 端输入下方配对码"; hint = "配对码仅本次有效，3 分钟后失效。请让本窗口保持在前台。"
         case .dialing: title = "正在连接 B 端"; hint = "检查两端的 USB 连接和本地网络权限。"
         case .waiting: title = "请在 B 端确认"; hint = "已完成加密验证。对方确认前不会发送键鼠输入。"
@@ -170,7 +170,7 @@ enum Paint {
         let title = remote ? (sender ? "正在控制 Mac B" : "Mac A 正在控制这台 Mac")
                            : (sender ? "键鼠在这台 Mac 上" : "等待 Mac A 移入指针")
         center(title,121,27,ink,.bold)
-        center(sender ? "主屏幕右边缘稍停即可切到 B，移出 B 的左边缘或按 Esc 返回。" :
+        center(sender ? "在本机屏幕最右侧稍停即可切到 B，从 B 左边缘移出或按 Esc 返回。" :
                         "可以切换到其他应用。随时点击菜单栏的 ◼ 或右上角的「断开连接」结束控制。",171,16,dim)
         rect(R(x:156,y:226,width:588,height:133),16,panel,stroke:edge)
         laptop(236,248,mint,!remote)

@@ -24,7 +24,7 @@ if [[ "${1:-}" == "--loopback" ]]; then
     base=(Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Sources/Discovery.swift)
     compile -D LAB_TESTING "${base[@]}" Tests/DiscoveryTests.swift -o "$d/discovery"
     compile -D LAB_TESTING "${base[@]}" Tests/LinkTests.swift -o "$d/link"
-    compile -D LAB_TESTING "${base[@]}" Tests/DesktopLinkTests.swift -o "$d/desktop"
+    compile -D LAB_TESTING "${base[@]}" Sources/DesktopInput.swift Tests/DesktopLinkTests.swift -o "$d/desktop"
     compile -D LAB_TESTING "${base[@]}" Sources/Desktop*.swift Sources/Desk.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
     "$d/discovery"
     "$d/link"

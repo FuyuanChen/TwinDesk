@@ -61,6 +61,7 @@ final class DesktopControl: NSObject {
 
     func enter() { capture?.enter() }
     func resignFocus() { capture?.leave(restore: false) }
+    func displaysChanged() { capture?.displaysChanged() }
 
     func receive(_ frame: Frame) {
         guard let output else { return }

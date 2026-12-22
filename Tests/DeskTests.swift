@@ -5,6 +5,8 @@ final class TestDesk: Desk {
     var cursor = NSPoint(x:200,y:250)
     var active = true
     var granted = false
+    var simulatedDisplay = ReceiverDisplay(id: 1, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900), rotation: 0)
+    override var mainDisplay: ReceiverDisplay { simulatedDisplay }
     override var hasPermission: Bool { granted }
     override var foreground: Bool { active }
     override func pointerInView() -> NSPoint? { cursor }
@@ -30,6 +32,7 @@ struct DeskTests {
         DispatchQueue.main.asyncAfter(deadline:.now()+16) { fail("timeout") }
         DispatchQueue.main.async {
             precondition(a.mode == .desktop && b.mode == .desktop)
+            displayTest()
             let usb = CableRoute.loopback(UInt16.random(in:39000...40999))
             b.pair(.receiver,route:usb,invite:invitation)
             until({ b.scene == .showing }) {
@@ -45,7 +48,27 @@ struct DeskTests {
         }
         RunLoop.main.run()
     }
+    static func displayTest() {
+        let desk = TestDesk(frame: NSRect(origin: .zero, size: Desk.size))
+        desk.scene = .live
+        desk.displaysChanged()
+        precondition(desk.scene == .live)
+        desk.suspend()
+        precondition(desk.scene == .home)
+        desk.mode = .window
+        desk.scene = .live
+        desk.displaysChanged()
+        precondition(desk.scene == .home)
+        let original = desk.mainDisplay
+        let resized = CGRect(x: 0, y: 0, width: 1280, height: 800)
+        precondition(original != ReceiverDisplay(id: original.id, bounds: resized, rotation: 0))
+        precondition(original != ReceiverDisplay(id: original.id, bounds: original.bounds, rotation: 180))
+        print("PASS: A keeps desktop mode on display changes, suspension and window-mode changes still stop")
+    }
     static func permissionTest() {
+        a.displaysChanged()
+        b.displaysChanged()
+        precondition(a.scene == .waiting && b.scene == .consent)
         precondition(b.code.isEmpty && !b.buttons.contains { $0.action == .allow })
         b.act(.allow)
         precondition(b.scene == .consent && b.desktop == nil)
@@ -66,9 +89,13 @@ struct DeskTests {
             b.granted = true
             until({ !b.needsPermission }) {
                 precondition(b.scene == .consent && b.desktop == nil && a.scene == .waiting)
-                b.end()
+                // A different monitor can have exactly the same logical resolution.
+                b.simulatedDisplay = ReceiverDisplay(id: 2, bounds: b.mainDisplay.bounds, rotation: 0)
+                b.displaysChanged()
+                precondition(b.scene == .home && b.desktop == nil)
                 until({ a.scene == .home }) {
                     print("PASS: B updates permissions in background and foreground, still requiring manual approval")
+                    print("PASS: unchanged B main display preserves pairing, replacing it disconnects both peers")
                     windowTest()
                 }
             }
