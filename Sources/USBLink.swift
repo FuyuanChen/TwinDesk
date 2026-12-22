@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import IOKit
+import IOKit.network
 
 /// A local address candidate only. IOKit cannot authenticate the peer.
 struct USBLink: Equatable {
@@ -8,33 +9,65 @@ struct USBLink: Equatable {
     let index: UInt32
     let address: String
 
-    static func available() -> [USBLink] {
+    static func available() -> [USBLink] { scan(diagnose: false).links }
+    static func connectionHint() -> String { scan(diagnose: true).hint }
+
+    struct Scan {
+        var links = [USBLink]()
+        var activeNCM = false
+
+        var hint: String {
+            if links.count > 1 { return "检测到多个可用的 USB 网络地址，请只保留一条直连链路后重试" }
+            if links.count == 1 { return "USB 网络状态已变化，请重新配对" }
+            if activeNCM { return "已识别 USB 连接，链路本地 IPv4 地址尚未就绪，请稍后重试" }
+            return "未检测到 Apple USB 网络连接，请用 USB-C 数据线直连两台 Mac"
+        }
+    }
+
+    private static func scan(diagnose: Bool) -> Scan {
+        var result = Scan()
         var first: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&first) == 0, let head = first else { return [] }
+        guard getifaddrs(&first) == 0, let head = first else { return result }
         defer { freeifaddrs(head) }
 
-        var links = [USBLink]()
         var cursor: UnsafeMutablePointer<ifaddrs>? = head
         while let record = cursor?.pointee {
             cursor = record.ifa_next
-            guard let addr = record.ifa_addr, let bsd = record.ifa_name,
-                  addr.pointee.sa_family == AF_INET,
+            guard let addr = record.ifa_addr, let bsd = record.ifa_name else { continue }
+            // AF_LINK is present before IPv4 configuration. Only probe extra
+            // drivers when reporting an error, never on the session heartbeat.
+            if diagnose, !result.activeNCM, addr.pointee.sa_family == AF_LINK {
+                let name = String(cString: bsd)
+                if name.hasPrefix("en"), registryPath(name, requireActive: true)?.supported == true {
+                    result.activeNCM = true
+                }
+            }
+            guard addr.pointee.sa_family == AF_INET,
                   Int(addr.pointee.sa_len) >= MemoryLayout<sockaddr_in>.size else { continue }
             let v4 = UnsafeRawPointer(addr).loadUnaligned(as: sockaddr_in.self).sin_addr
             let name = String(cString: bsd)
             guard let link = candidate(name: name, index: if_nametoindex(bsd),
                                        flags: record.ifa_flags, ipv4: UInt32(bigEndian: v4.s_addr),
                                        path: registryPath(name)),
-                  !links.contains(link) else { continue }
-            links.append(link)
+                  !result.links.contains(link) else { continue }
+            result.links.append(link)
         }
-        return links.sorted { ($0.index, $0.address) < ($1.index, $1.address) }
+        result.links.sort { ($0.index, $0.address) < ($1.index, $1.address) }
+        return result
     }
 
     struct NCMPath {
         let driver: String
         let provider: String
         let hostVendor: Int?
+
+        var supported: Bool {
+            switch (driver, provider, hostVendor) {
+            case ("AppleUSBDeviceNCMData", "IOUSBDeviceInterface", nil),
+                 ("AppleUSBNCMData", "IOUSBHostInterface", 0x05ac): return true
+            default: return false
+            }
+        }
     }
 
     // Pure selection logic for fixtures. IPv4 is a host-order integer.
@@ -46,14 +79,8 @@ struct USBLink: Equatable {
               flags & required == required, flags & UInt32(IFF_LOOPBACK | IFF_POINTOPOINT) == 0,
               // RFC 3927 reserves the first and last /24 of 169.254/16.
               (0xA9FE0100...0xA9FEFEFF).contains(ipv4),
-              let source = path() else { return nil }
-        switch (source.driver, source.provider, source.hostVendor) {
-        case ("AppleUSBDeviceNCMData", "IOUSBDeviceInterface", nil),
-             ("AppleUSBNCMData", "IOUSBHostInterface", 0x05ac):
-            return USBLink(name: name, index: index, address: "169.254.\((ipv4 >> 8) & 255).\(ipv4 & 255)")
-        default:
-            return nil
-        }
+              path()?.supported == true else { return nil }
+        return USBLink(name: name, index: index, address: "169.254.\((ipv4 >> 8) & 255).\(ipv4 & 255)")
     }
 
     private static func parent(of service: io_registry_entry_t) -> io_registry_entry_t? {
@@ -63,7 +90,7 @@ struct USBLink: Equatable {
         return entry
     }
 
-    private static func registryPath(_ name: String) -> NCMPath? {
+    private static func registryPath(_ name: String, requireActive: Bool = false) -> NCMPath? {
         guard let match = IOBSDNameMatching(kIOMainPortDefault, 0, name) else { return nil }
         let interface = IOServiceGetMatchingService(kIOMainPortDefault, match)
         guard interface != 0 else { return nil }
@@ -72,6 +99,13 @@ struct USBLink: Equatable {
               IOObjectConformsTo(interface, "AppleUSBDeviceNCMPrivateEthernetInterface") == 0,
               let driver = parent(of: interface) else { return nil }
         defer { IOObjectRelease(driver) }
+        // Mac USB device interfaces can exist even with the cable unplugged.
+        if requireActive {
+            let mask = Int(kIONetworkLinkValid) | Int(kIONetworkLinkActive)
+            guard let status = IORegistryEntryCreateCFProperty(driver, kIOLinkStatus as CFString,
+                                                               kCFAllocatorDefault, 0)?
+                              .takeRetainedValue() as? NSNumber, status.intValue & mask == mask else { return nil }
+        }
         guard let driverClass = IOObjectCopyClass(driver)?.takeRetainedValue() as String?,
               let provider = parent(of: driver) else { return nil }
         defer { IOObjectRelease(provider) }

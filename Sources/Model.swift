@@ -38,7 +38,7 @@ struct Invitation {
     }
 }
 
-// Display tokens only. No key codes, modifiers, commands, or string messages.
+// Window test mode only.
 enum Sample {
     static let letters = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ".utf8)
     static let erase: UInt8 = 63
@@ -78,9 +78,22 @@ struct Pad {
     }
 }
 
+enum Mode { case window, desktop }
+
+// Coordinates use the receiver's main display in logical points, top left origin.
+// Modifier bits (low to high): shift, control, option, command, caps lock, fn.
+enum DesktopInput: Equatable {
+    case move(UInt16, UInt16)
+    case button(UInt8, Bool, UInt8)  // left/right/middle, down, click count
+    case scroll(Int16, Int16)        // vertical, horizontal pixels
+    case key(UInt16, Bool, Bool, UInt8)  // virtual key, down, repeat, modifiers
+    case modifiers(UInt8)
+}
+
 enum Frame: Equatable {
     case request, allow, heartbeat, leave, tap
     case point(UInt16,UInt16), symbol(UInt8)
+    case requestDesktop, allowDesktop(UInt16, UInt16), desktop(DesktopInput)
     static let size = 6
     var data: Data {
         var tag: UInt8 = 0, x: UInt16 = 0, y: UInt16 = 0
@@ -92,6 +105,16 @@ enum Frame: Equatable {
         case .tap: tag = 5
         case .point(let a,let b): tag = 6; x = a; y = b
         case .symbol(let s): tag = 7; x = UInt16(s)
+        case .requestDesktop: tag = 8
+        case .allowDesktop(let w, let h): tag = 9; x = w; y = h
+        case .desktop(.move(let a, let b)): tag = 10; x = a; y = b
+        case .desktop(.button(let id, let down, let clicks)):
+            tag = 11; x = UInt16(id) | (down ? 256 : 0); y = UInt16(clicks)
+        case .desktop(.scroll(let v, let h)):
+            tag = 12; x = UInt16(bitPattern: v); y = UInt16(bitPattern: h)
+        case .desktop(.key(let code, let down, let repeated, let flags)):
+            tag = 13; x = code; y = UInt16(flags) | (down ? 256 : 0) | (repeated ? 512 : 0)
+        case .desktop(.modifiers(let flags)): tag = 14; x = UInt16(flags)
         }
         return Data([0xD1,tag,UInt8(x >> 8),UInt8(x & 255),UInt8(y >> 8),UInt8(y & 255)])
     }
@@ -109,6 +132,15 @@ enum Frame: Equatable {
         case 5 where x == 0 && y == 0: self = .tap
         case 6 where x <= 1000 && y <= 1000: self = .point(x,y)
         case 7 where x <= UInt16(Sample.newline) && y == 0: self = .symbol(UInt8(x))
+        case 8 where x == 0 && y == 0: self = .requestDesktop
+        case 9 where x > 1 && y > 1: self = .allowDesktop(x, y)
+        case 10: self = .desktop(.move(x, y))
+        case 11 where x < 512 && (x & 255) < 3 && (1...3).contains(y):
+            self = .desktop(.button(UInt8(x & 255), x >= 256, UInt8(y)))
+        case 12: self = .desktop(.scroll(Int16(bitPattern: x), Int16(bitPattern: y)))
+        case 13 where x < 127 && !(54...63).contains(x) && (y & 0xfcc0) == 0 && y >> 8 != 2:
+            self = .desktop(.key(x, y & 256 != 0, y & 512 != 0, UInt8(y & 63)))
+        case 14 where x < 64 && y == 0: self = .desktop(.modifiers(UInt8(x)))
         default: return nil
         }
     }
@@ -118,18 +150,34 @@ enum Role { case sender, receiver }
 enum Stage { case connecting, waiting, live }
 struct Gate {
     let role: Role
+    let mode: Mode
     private(set) var stage: Stage = .connecting
     private(set) var overB = false
+    private(set) var width: UInt16 = 0
+    private(set) var height: UInt16 = 0
+    init(role: Role, mode: Mode = .window) {
+        self.role = role
+        self.mode = mode
+    }
     // Both outgoing and incoming records must satisfy the same state machine.
     mutating func accept(_ f: Frame, from source: Role) -> Bool {
         guard Frame(f.data) == f else { return false }
         switch (stage,source,f) {
-        case (.connecting,.sender,.request): stage = .waiting
-        case (.waiting,.receiver,.allow): stage = .live
+        case (.connecting,.sender,.request) where mode == .window,
+             (.connecting,.sender,.requestDesktop) where mode == .desktop: stage = .waiting
+        case (.waiting,.receiver,.allow) where mode == .window: stage = .live
+        case (.waiting,.receiver,.allowDesktop(let w, let h)) where mode == .desktop:
+            width = w; height = h
+            stage = .live
         case (.live,_,.heartbeat): break
-        case (.live,.sender,.point): overB = true
+        case (.live,.sender,.point) where mode == .window: overB = true
         case (.live,.sender,.leave) where overB: overB = false
-        case (.live,.sender,.symbol) where overB, (.live,.sender,.tap) where overB: break
+        case (.live,.sender,.symbol) where mode == .window && overB,
+             (.live,.sender,.tap) where mode == .window && overB: break
+        case (.live,.sender,.desktop(.move(let x, let y))) where mode == .desktop:
+            guard x < width, y < height else { return false }
+            overB = true
+        case (.live,.sender,.desktop) where mode == .desktop && overB: break
         default: return false
         }
         return true

@@ -44,6 +44,20 @@ struct USBLinkTests {
         }
         print("PASS: synthetic USB NCM device and host filters")
 
+        var scan = USBLink.Scan()
+        precondition(scan.hint.contains("数据线"))
+        scan.activeNCM = true
+        precondition(scan.hint.contains("IPv4"))
+        scan.links.append(baseline)
+        precondition(scan.hint.contains("重新配对"))
+        scan.links.append(pick(host, name: "en15", index: 51)!)
+        precondition(scan.hint.contains("多个"))
+        for link in scan.links {
+            precondition(!scan.hint.contains(link.address) && !scan.hint.contains(link.name))
+        }
+        precondition(USBLink.connectionHint().count < 50)
+        print("PASS: missing, awaiting IPv4, changed and ambiguous USB hints")
+
         // Local enumeration only. A disconnected machine legitimately returns [].
         let links = USBLink.available()
         for (offset, link) in links.enumerated() {

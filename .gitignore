@@ -6,6 +6,7 @@
 *.app/
 *.dSYM/
 *.zip
+!/dist/TwinDesk.zip
 *.xcuserstate
 xcuserdata/
 *.log

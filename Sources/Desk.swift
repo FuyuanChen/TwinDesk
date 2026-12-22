@@ -1,7 +1,7 @@
 import AppKit
 
 enum Scene { case home, enter, opening, showing, dialing, waiting, consent, live }
-enum Action { case host, join, connect, allow, clear, stop }
+enum Action { case host, join, connect, allow, clear, stop, toggleMode, control, permissions, reveal }
 struct Button {
     let rect: NSRect
     let name: String
@@ -9,12 +9,33 @@ struct Button {
     let primary: Bool
 }
 
-// No event monitors. A normal first responder in a single, foreground window
-// handles AppKit events. A virtual pointer never leaves our own drawing.
+// Let AppKit track the press and release, including normal trackpad jitter.
+private final class DeskButton: NSButton {
+    let spec: Button
+    init(_ spec: Button) {
+        self.spec = spec
+        super.init(frame: spec.rect)
+        title = spec.name
+        setButtonType(.momentaryPushIn)
+        isBordered = false
+        setAccessibilityLabel(spec.name)
+    }
+    required init?(coder: NSCoder) { fatalError("Programmatic buttons only") }
+    override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        spec.action != .allow && spec.action != .control
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        Paint.button(spec, in: bounds, highlighted: isHighlighted)
+    }
+}
+
 class Desk: NSView {
     static let size = NSSize(width: 900, height: 570)
     static let canvas = NSRect(x:36,y:159,width:828,height:306)
-    var scene = Scene.home
+    var scene = Scene.home { didSet { refreshControls() } }
+    var mode = Mode.desktop { didSet { refreshControls() } }
+    private(set) var desktop: DesktopControl?
     var role = Role.sender
     var code = [UInt8]()
     var surface = Surface()
@@ -22,8 +43,11 @@ class Desk: NSView {
     var interfaceName = ""
     private var session: Session?
     private var tracking: NSTrackingArea?
-    private var hover: Action?
-    private var hold: Action?
+    var hasPermission: Bool { CGPreflightPostEventAccess() }
+    private(set) var needsPermission = false
+    private var receiverSetup: Bool {
+        role == .receiver && mode == .desktop && [.opening, .showing, .consent].contains(scene)
+    }
     private var tapStart: Surface.Zone?
     private var dropping = false
     private var pendingPoint: Frame?
@@ -35,7 +59,7 @@ class Desk: NSView {
     override var isOpaque: Bool { true }
     var foreground: Bool {
         guard let w = window else { return false }
-        return w.isKeyWindow && NSApp.isActive && !w.isMiniaturized && w.isVisible && w.firstResponder === self
+        return w.isKeyWindow && NSApp.isActive && !w.isMiniaturized && w.isVisible
     }
     override func updateTrackingAreas() {
         if let tracking { removeTrackingArea(tracking) }
@@ -44,19 +68,59 @@ class Desk: NSView {
         tracking = t
         super.updateTrackingAreas()
     }
-    override func draw(_ dirtyRect: NSRect) { Paint.draw(self, hovered:hover) }
+    override func draw(_ dirtyRect: NSRect) { Paint.draw(self) }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        refreshControls()
+    }
+    func refreshControls() {
+        needsPermission = receiverSetup && !hasPermission
+        needsDisplay = true
+        guard let window else { return }
+        for control in subviews.compactMap({ $0 as? DeskButton }) { control.removeFromSuperview() }
+        for b in buttons {
+            let control = DeskButton(b)
+            control.target = self
+            control.action = #selector(pressed(_:))
+            addSubview(control)
+        }
+        switch scene {
+        case .showing: window.title = needsPermission ? "TwinDesk Lab · 配对码已生成 · 待授权" : "TwinDesk Lab · 配对码已生成"
+        case .consent: window.title = "TwinDesk Lab · 等待本机确认"
+        case .opening: window.title = "TwinDesk Lab · 正在准备 USB 连接"
+        case .enter: window.title = "TwinDesk Lab · 输入配对码"
+        default: window.title = "TwinDesk Lab"
+        }
+    }
+    @objc private func pressed(_ button: DeskButton) {
+        guard button.superview === self else { return }
+        window?.makeFirstResponder(self)
+        act(button.spec.action)
+    }
+    func regainedFocus() {
+        if receiverSetup { refreshControls() }
+    }
     var buttons: [Button] {
         func b(_ x: Int,_ y: Int,_ w: Int,_ txt: String,_ action: Action,_ primary: Bool = false) -> Button {
             Button(rect:NSRect(x:x,y:y,width:w,height:42),name:txt,action:action,primary:primary)
         }
         switch scene {
         case .home:
-            return [b(59,375,354,"在 B 端生成配对码",.host,true),b(487,375,354,"在 A 端输入配对码",.join)]
+            return [b(59,375,354,"在 B 端生成配对码",.host,true),b(487,375,354,"在 A 端输入配对码",.join),
+                    b(680,117,184,mode == .desktop ? "切换到窗口测试" : "切换到桌面控制",.toggleMode)]
         case .enter:
             return [b(176,375,130,"返回",.stop), b(320,375,130,"清空",.clear), b(464,375,260,"确认并请求连接",.connect,true)]
+        case .showing where needsPermission, .consent where needsPermission:
+            return [b(117,375,140,scene == .showing ? "取消配对" : "拒绝",.stop),
+                    b(271,375,212,"在访达中显示当前应用",.reveal),
+                    b(497,375,286,"打开辅助功能设置",.permissions,true)]
         case .consent:
-            return [b(195,375,180,"拒绝",.stop), b(391,375,314,"允许窗口内测试",.allow,true)]
-        case .live: return [b(718,22,146,"结束测试   esc",.stop)]
+            return [b(195,375,180,"拒绝",.stop), b(391,375,314,mode == .desktop ? "允许 A 控制本机桌面" : "允许窗口内测试",.allow,true)]
+        case .live:
+            if mode == .window { return [b(718,22,146,"结束测试   esc",.stop)] }
+            var actions = [b(718,22,146,"断开连接",.stop)]
+            if role == .sender { actions.append(b(330,392,240,"立即控制 Mac B  →",.control,true)) }
+            return actions
         default: return [b(347,375,206,"取消配对",.stop)]
         }
     }
@@ -64,6 +128,8 @@ class Desk: NSView {
         let s = session
         session = nil
         s?.update = { _ in }
+        desktop?.stop()
+        desktop = nil
         s?.stop()
         scene = .home
         surface = Surface()
@@ -72,18 +138,21 @@ class Desk: NSView {
         pendingPoint = nil
         dropping = false
         interfaceName = ""
-        hover = nil
-        hold = nil
         tapStart = nil
         needsDisplay = true
     }
     func lostFocus() {
+        if desktop != nil { return }
+        if receiverSetup { needsDisplay = true; return }
         if scene != .home { end("窗口已离开前台，测试已停止") }
+    }
+    func suspend() {
+        if scene != .home { end("系统会话或显示器状态已变化，请重新配对") }
     }
     private func open(_ role: Role) {
         let found = USBLink.available()
         guard found.count == 1, let link = found.first, let route = CableRoute(link) else {
-            issue = found.count > 1 ? "检测到多条 USB 网络链路，请只保留一条测试连接" : "未找到可用的 Apple USB 网络接口，请检查数据线和两端的网络状态"
+            issue = USBLink.connectionHint()
             return
         }
         guard let invite = role == .receiver ? Invitation(address:link.address) : Invitation(raw:code) else {
@@ -93,12 +162,12 @@ class Desk: NSView {
         pair(role,route:route,invite:invite)
     }
     func pair(_ role:Role, route:CableRoute, invite:Invitation) {
-        guard foreground, session == nil else { return }
+        guard session == nil, foreground || (role == .receiver && mode == .desktop) else { return }
         interfaceName = route.link.name
         self.role = role
         if role == .receiver { scene = .opening; code = invite.raw }
         else { scene = .dialing; code.removeAll() }
-        let s = Session(route:route,role:role)
+        let s = Session(route:route,role:role,mode:mode)
         session = s
         s.update = { [weak self, weak s] u in
             guard let self, let s, self.session === s else { return }
@@ -107,7 +176,7 @@ class Desk: NSView {
         s.start(invite)
     }
     private func handle(_ u: SessionUpdate) {
-        guard foreground else { return end("窗口已离开前台，测试已停止") }
+        guard foreground || receiverSetup || desktop != nil else { return end("配对窗口已离开前台，请重新开始") }
         switch u {
         case .listening: scene = .showing
         case .pairing: scene = .waiting
@@ -115,23 +184,57 @@ class Desk: NSView {
         case .active:
             code.removeAll()
             scene = .live
-            surface = Surface()
-            if let p = pointerInView(), NSEvent.pressedMouseButtons == 0 { move(p) }
+            if mode == .desktop, let session {
+                let control = DesktopControl(session: session)
+                control.changed = { [weak self, weak control] in
+                    self?.issue = control?.hint ?? ""
+                    self?.needsDisplay = true
+                }
+                desktop = control
+                control.start()
+            } else {
+                surface = Surface()
+                if let p = pointerInView(), NSEvent.pressedMouseButtons == 0 { move(p) }
+            }
         case .display(let f):
+            if let desktop { return desktop.receive(f) }
             if scene == .live, role == .receiver { surface.receive(f) }
         case .closed(let msg): return end(msg)
         }
         needsDisplay = true
     }
     func act(_ a: Action) {
-        guard foreground else { return }
+        guard foreground || (scene == .home && mode == .desktop && a == .host) ||
+              a == .toggleMode || a == .stop else {
+            issue = "请先激活 TwinDesk 窗口，再点击操作"
+            needsDisplay = true
+            return
+        }
         issue = ""
         switch (scene,a) {
+        case (.home,.toggleMode): mode = mode == .desktop ? .window : .desktop
         case (.home,.host): open(.receiver)
         case (.home,.join): scene = .enter; code.removeAll()
         case (.enter,.clear): code.removeAll()
         case (.enter,.connect): open(.sender)
+        case (_,.reveal) where needsPermission:
+            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        case (_,.permissions) where needsPermission:
+            if !hasPermission && !CGRequestPostEventAccess(),
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+            refreshControls()
+        case (.consent,.allow) where mode == .desktop:
+            guard hasPermission else { return refreshControls() }
+            let size = CGDisplayBounds(CGMainDisplayID()).size
+            guard let width = UInt16(exactly: size.width),
+                  let height = UInt16(exactly: size.height) else {
+                return end("请检查主显示器后重新配对")
+            }
+            session?.approveDesktop(width: width, height: height)
         case (.consent,.allow): session?.approve()
+        case (.live,.control): desktop?.enter()
         case (_,.stop): end()
         default: break
         }
@@ -148,7 +251,7 @@ class Desk: NSView {
         session?.send(frame)
     }
     private func move(_ point: NSPoint) {
-        guard foreground, scene == .live, role == .sender else { return }
+        guard mode == .window, foreground, scene == .live, role == .sender else { return }
         let rect = Self.canvas
         let old = surface.zone
         let f = surface.move((point.x-rect.minX)/rect.width,(point.y-rect.minY)/rect.height)
@@ -179,32 +282,27 @@ class Desk: NSView {
         guard let window else { return nil }
         return convert(window.mouseLocationOutsideOfEventStream,from:nil)
     }
-    private func button(_ p: NSPoint) -> Action? { buttons.first { $0.rect.contains(p) }?.action }
     override func mouseMoved(with e: NSEvent) {
         let p = position(e)
-        let newHover = button(p)
-        if newHover != hover { hover = newHover; needsDisplay = true }
         if NSEvent.pressedMouseButtons == 0 {
             dropping = false
             move(p)
         } else { move(.zero) }
     }
     override func mouseEntered(with e: NSEvent) { mouseMoved(with:e) }
-    override func mouseExited(with e: NSEvent) { hover = nil; move(.zero); needsDisplay = true }
+    override func mouseExited(with e: NSEvent) { move(.zero); needsDisplay = true }
     override func mouseDown(with e: NSEvent) {
         guard window?.makeFirstResponder(self) == true, foreground else { return }
         let p = position(e)
-        hold = button(p)
         dropping = false
         move(p)
         tapStart = surface.zone
     }
-    override func mouseDragged(with e: NSEvent) { dropping = true; hold = nil; move(.zero) }
+    override func mouseDragged(with e: NSEvent) { dropping = true; move(.zero) }
     override func mouseUp(with e: NSEvent) {
-        defer { hold = nil; dropping = false; tapStart = nil }
+        defer { dropping = false; tapStart = nil }
         let p = position(e)
-        if let a = hold, a == button(p), !dropping { act(a); return }
-        if scene == .live {
+        if scene == .live && mode == .window {
             move(p)
             if let tapStart, !dropping, tapStart == surface.zone { input(.tap) }
         }
@@ -226,7 +324,7 @@ class Desk: NSView {
                 else { issue = "请按顺序输入 30 位配对码，不含 I、O、0、1" }
             }
             needsDisplay = true
-        } else if scene == .live, role == .sender, let s = Sample.symbol(for:byte) {
+        } else if mode == .window, scene == .live, role == .sender, let s = Sample.symbol(for:byte) {
             // Recheck the local cursor location in this window to reject keys
             // after a mouse exit even if its tracking event was delayed.
             guard let p = pointerInView(), NSEvent.pressedMouseButtons == 0 else { return }

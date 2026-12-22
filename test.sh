@@ -12,14 +12,20 @@ compile() {
 }
 compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"
 compile Sources/Model.swift Tests/ModelTests.swift -o "$d/model"
+compile Sources/Model.swift Sources/DesktopInput.swift Tests/DesktopInputTests.swift -o "$d/input"
+compile Sources/Model.swift Sources/DesktopOutput.swift Tests/DesktopOutputTests.swift -o "$d/output"
 "$d/usb"
 "$d/model"
+"$d/input"
+"$d/output"
 compile Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Tests/RouteTests.swift -o "$d/route"
 "$d/route"
 if [[ "${1:-}" == "--loopback" ]]; then
     base=(Sources/USBLink.swift Sources/Model.swift Sources/Session.swift)
     compile -D LAB_TESTING "${base[@]}" Tests/LinkTests.swift -o "$d/link"
-    compile -D LAB_TESTING "${base[@]}" Sources/Desk.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
+    compile -D LAB_TESTING "${base[@]}" Tests/DesktopLinkTests.swift -o "$d/desktop"
+    compile -D LAB_TESTING "${base[@]}" Sources/Desktop*.swift Sources/Desk.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
     "$d/link"
+    "$d/desktop"
     "$d/views"
 fi

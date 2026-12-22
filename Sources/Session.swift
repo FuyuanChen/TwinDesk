@@ -107,10 +107,11 @@ final class Session {
     private var ended = false
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     var update: (SessionUpdate) -> Void = { _ in }
-    init(route: CableRoute, role: Role) {
+    var desktopSize: CGSize { CGSize(width: CGFloat(gate.width), height: CGFloat(gate.height)) }
+    init(route: CableRoute, role: Role, mode: Mode = .window) {
         self.route = route
         self.role = role
-        gate = Gate(role: role)
+        gate = Gate(role: role, mode: mode)
     }
     func start(_ invite: Invitation) {
         guard !ended, timer == nil else { return }
@@ -161,13 +162,16 @@ final class Session {
         deadline = now + 20
         c.stateUpdateHandler = { [weak self,weak c] state in
             guard let self, let c, !self.ended else { return }
+            if c.currentPath?.unsatisfiedReason == .localNetworkDenied {
+                return self.stop("请在系统设置的「隐私与安全性 → 本地网络」中允许 TwinDesk，再重新配对")
+            }
             switch state {
             case .ready:
                 guard self.route.current, self.route.permits(c.currentPath, peer:self.peer)
                 else { return self.stop("接口或地址不匹配，已停止") }
                 self.connected = true
                 if self.role == .sender {
-                    self.write(.request)
+                    self.write(self.gate.mode == .desktop ? .requestDesktop : .request)
                     if !self.ended { self.deadline = self.now + 50; self.update(.pairing) }
                 }
                 self.read()
@@ -191,21 +195,26 @@ final class Session {
         c.start(queue:.main)
     }
     func approve() {
-        guard !ended, role == .receiver, gate.stage == .waiting else { return }
+        guard !ended, role == .receiver, gate.stage == .waiting, gate.mode == .window else { return }
         write(.allow)
+        if !ended { deadline = now + 4; update(.active) }
+    }
+    func approveDesktop(width: UInt16, height: UInt16) {
+        guard !ended, role == .receiver, gate.stage == .waiting, gate.mode == .desktop else { return }
+        write(.allowDesktop(width, height))
         if !ended { deadline = now + 4; update(.active) }
     }
     func send(_ f: Frame) {
         guard !ended, role == .sender, gate.stage == .live else { return }
         switch f {
-        case .point, .symbol, .leave, .tap: write(f)
+        case .point, .symbol, .leave, .tap, .desktop: write(f)
         default: break
         }
     }
     private func write(_ f: Frame) {
         guard !ended, let connection else { return }
-        guard pending < 80, Frame(f.data) == f, gate.accept(f,from:role) else {
-            return stop("测试状态异常，已断开")
+        guard pending < 80, gate.accept(f,from:role) else {
+            return stop("发送队列已满或会话状态异常，已断开")
         }
         pending += 1
         connection.send(content:f.data,completion:.contentProcessed { [weak self] error in
@@ -220,13 +229,16 @@ final class Session {
             guard let self, !self.ended else { return }
             guard error == nil, !eof, let data else { return self.stop("对端已断开") }
             self.incoming += 1
-            guard self.incoming <= 300, let f = Frame(data),
-                  self.gate.accept(f,from:self.role == .receiver ? .sender : .receiver) else {
-                return self.stop("收到不符合演示协议的消息，已断开")
+            let budget = self.gate.mode == .desktop ? 1200 : 300
+            guard self.incoming <= budget, let f = Frame(data) else {
+                return self.stop("输入过快或数据异常，已断开")
+            }
+            guard self.gate.accept(f,from:self.role == .receiver ? .sender : .receiver) else {
+                return self.stop("会话不匹配，请确认两端使用相同版本和模式")
             }
             switch f {
-            case .request: self.deadline = self.now + 45; self.update(.prompt)
-            case .allow: self.deadline = self.now + 4; self.update(.active)
+            case .request, .requestDesktop: self.deadline = self.now + 45; self.update(.prompt)
+            case .allow, .allowDesktop: self.deadline = self.now + 4; self.update(.active)
             case .heartbeat: self.deadline = self.now + 4
             default: self.update(.display(f))
             }
@@ -240,7 +252,7 @@ final class Session {
         incoming = 0
         if gate.stage == .live { write(.heartbeat) }
     }
-    func stop(_ reason: String = "已结束，测试区已清空") {
+    func stop(_ reason: String = "会话已结束") {
         guard !ended else { return }
         ended = true
         timer?.cancel(); timer = nil

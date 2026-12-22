@@ -28,12 +28,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for n in [NSWorkspace.willSleepNotification,NSWorkspace.screensDidSleepNotification,NSWorkspace.sessionDidResignActiveNotification] {
             center.addObserver(self,selector:#selector(suspend),name:n,object:nil)
         }
+        NotificationCenter.default.addObserver(self, selector:#selector(suspend),
+                                               name:NSApplication.didChangeScreenParametersNotification, object:nil)
+        DistributedNotificationCenter.default().addObserver(self, selector:#selector(suspend),
+            name:Notification.Name("com.apple.screenIsLocked"), object:nil, suspensionBehavior:.deliverImmediately)
     }
-    @objc func suspend(_ note: Notification) { view.lostFocus() }
-    func windowDidBecomeKey(_ notification: Notification) { window.makeFirstResponder(view) }
+    @objc func suspend(_ note: Notification) { view.suspend() }
+    func windowDidBecomeKey(_ notification: Notification) {
+        window.makeFirstResponder(view)
+        view.regainedFocus()
+    }
+    func applicationDidBecomeActive(_ notification: Notification) { view.regainedFocus() }
     func windowDidResignKey(_ notification: Notification) { view.lostFocus() }
     func windowWillMiniaturize(_ notification: Notification) { view.lostFocus() }
-    func applicationWillResignActive(_ notification: Notification) { view.lostFocus() }
+    func applicationWillResignActive(_ notification: Notification) {
+        view.desktop?.resignFocus()
+        view.lostFocus()
+    }
     func windowWillClose(_ notification: Notification) { view.end() }
     func applicationWillTerminate(_ notification: Notification) { view.end() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }

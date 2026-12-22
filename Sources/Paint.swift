@@ -60,46 +60,61 @@ enum Paint {
         if live { pointer(x+41,y+18,0.8,ink) }
         else { dot(x+48,y+31,20,bg); dot(x+48,y+31,8,color) }
     }
-    static func draw(_ v:Desk, hovered:Action?) {
+    static func button(_ b: Button, in box: NSRect, highlighted: Bool) {
+        let c = b.primary ? (highlighted ? C(0xa9fbe4) : mint) : (highlighted ? C(0x374457) : C(0x293343))
+        rect(box.insetBy(dx:0.5,dy:0.5),10,c,stroke:b.primary ? nil : edge)
+        label(b.name,box.minX,box.midY-11,box.width,15,b.primary ? bg : ink,.semibold,.center)
+    }
+    static func draw(_ v:Desk) {
+        let desktop = v.mode == .desktop
+        let mode = desktop ? "桌面控制" : "窗口测试"
         rect(v.bounds,0,bg)
         logo(36,30)
         label("TwinDesk",89,25,138,24,ink,.bold)
         label("LAB",215,34,60,13,mint,.bold,.left,true)
         if v.scene != .live {
             dot(686,43,7,v.scene == .home || v.scene == .enter ? dim : mint)
-            label(v.interfaceName.isEmpty ? "仅 USB-C   /   窗口测试" : "USB-C   /   "+v.interfaceName+"   /   配对",695,32,169,14,dim,.medium,.center)
+            label("USB-C   /   " + mode,695,32,169,14,dim,.medium,.center)
         }
         rect(R(x:36,y:85,width:828,height:1),0,edge)
         switch v.scene {
-        case .home: home()
-        case .live: live(v)
+        case .home: home(desktop: desktop)
+        case .live: desktop ? control(v) : live(v)
         default: pairing(v)
         }
-        for b in v.buttons {
-            let hover = b.action == hovered
-            let c = b.primary ? (hover ? C(0xa9fbe4) : mint) : (hover ? C(0x374457) : C(0x293343))
-            rect(b.rect,10,c,stroke:b.primary ? nil : edge)
-            label(b.name,b.rect.minX,b.rect.midY-11,b.rect.width,15,b.primary ? bg : ink,.semibold,.center)
-        }
+        // Offscreen previews have no window or native controls.
+        if v.window == nil { for b in v.buttons { button(b, in:b.rect, highlighted:false) } }
         if !v.issue.isEmpty { center(v.issue,459,14,C(0xffb791),.medium) }
-        else if v.scene == .home { center("两端都需要确认。只在测试窗口里输入，请使用示例文字。",459,14,dim) }
+        else if v.needsPermission && v.scene != .opening {
+            center("尚未获得键鼠控制权限。若开关已打开，请在辅助功能列表中重新添加当前应用。",459,14,C(0xffb791),.medium)
+        }
+        else if v.scene == .home {
+            center(desktop ? "B 端需要「辅助功能」权限。仅与身边可信的 Mac 配对。" : "两端都需要确认。只在测试窗口里输入，请使用示例文字。",459,14,dim)
+        }
         rect(R(x:36,y:500,width:828,height:1),0,edge)
-        label("窗口失焦即断开     ·     不共享剪贴板或文件",36,524,550,13,dim)
-        label(v.scene == .live ? "ESC   结束并清空" : "USB NCM    /    01",590,524,274,13,dim,.medium,.right,true)
+        let footer = desktop ? "仅共享键鼠     ·     不共享剪贴板、文件或屏幕画面" : "窗口失焦即断开     ·     不共享剪贴板或文件"
+        label(footer,36,524,550,13,dim)
+        let shortcut = v.desktop?.canStopWithShortcut == true ? "⌃ ⌥ ⌘ .    紧急断开" : "点击菜单栏 ◼ 断开"
+        label(v.scene == .live ? (desktop ? shortcut : "ESC   结束并清空") : "USB NCM    /    02",570,524,294,13,dim,.medium,.right)
     }
 
-    private static func home() {
+    private static func home(desktop: Bool) {
         label("这台 Mac 扮演哪个角色？",36,108,700,27,ink,.bold)
-        label("用 USB-C 数据线连接两台 Mac，在 B 端先开始。",37,150,800,15,dim)
+        label("用 USB-C 数据线直连两台 Mac，两端选择相同模式，在 B 端先开始。",37,150,620,15,dim)
         for i in 0...1 {
             let x = CGFloat(36+i*428)
             let accent = i == 0 ? ice : mint
             rect(R(x:x,y:196,width:400,height:244),16,panel,stroke:edge)
             label(i == 0 ? "01   /   MAC B" : "02   /   MAC A",x+23,222,220,13,accent,.semibold,.left,true)
-            label(i == 0 ? "显示测试结果" : "使用这套键鼠",x+23,250,220,22,ink,.semibold)
+            label(i == 0 ? (desktop ? "接受键鼠控制" : "显示测试结果") : "使用这套键鼠",x+23,250,220,22,ink,.semibold)
             laptop(x+274,221,accent,i == 1)
-            label(i == 0 ? "确认后，窗口会显示 A 端移来的指针，" : "在测试区从左向右移动鼠标，",x+23,306,367,15,dim)
-            label(i == 0 ? "以及在这里输入的测试字符。" : "键盘输入就会跟到 B 端。",x+23,331,367,15,dim)
+            if desktop {
+                label(i == 0 ? "确认配对后，A 可以使用键盘和鼠标" : "鼠标移到主屏幕右边缘，稍停片刻，",x+23,306,367,15,dim)
+                label(i == 0 ? "操作这台 Mac 的桌面和应用。" : "就能操作右侧的 Mac B。",x+23,331,367,15,dim)
+            } else {
+                label(i == 0 ? "确认后，窗口会显示 A 端移来的指针，" : "在测试区从左向右移动鼠标，",x+23,306,367,15,dim)
+                label(i == 0 ? "以及在这里输入的测试字符。" : "键盘输入就会跟到 B 端。",x+23,331,367,15,dim)
+            }
         }
     }
 
@@ -108,15 +123,28 @@ enum Paint {
         switch v.scene {
         case .enter: title = "在 A 端输入配对码"; hint = "按 B 端显示的顺序键入 30 位字符，可忽略空格和大小写。"
         case .opening: title = "正在准备 USB 连接"; hint = "仅在选定的 USB 接口等待。"
+        case .showing where v.needsPermission:
+            title = "配对码已生成，请先授权控制这台 Mac"
+            hint = "打开辅助功能设置，允许 TwinDesk Lab 后返回此窗口。配对码 3 分钟内有效。"
         case .showing: title = "在 A 端输入下方配对码"; hint = "配对码仅本次有效，3 分钟后失效。请让本窗口保持在前台。"
         case .dialing: title = "正在连接 B 端"; hint = "检查两端的 USB 连接和本地网络权限。"
-        case .waiting: title = "请在 B 端确认"; hint = "已完成加密验证。对方确认前不会发送测试输入。"
+        case .waiting: title = "请在 B 端确认"; hint = "已完成加密验证。对方确认前不会发送键鼠输入。"
+        case .consent where v.needsPermission:
+            title = "收到 A 的请求，请先授予辅助功能权限"
+            hint = "请在 45 秒内完成授权并返回本窗口确认，超时后需重新配对。"
+        case .consent where v.mode == .desktop:
+            title = "允许 A 操作这台 Mac 的桌面和应用吗？"
+            hint = "允许后，即使切换应用，A 仍可点击、输入和使用快捷键。请确认请求来自你面前的 Mac。"
         case .consent: title = "允许 A 端在这里测试吗？"; hint = "另一端已通过配对验证。请确认请求来自你面前的 Mac。"
         default: return
         }
         center(title,133,28,ink,.bold)
         center(hint,183,16,dim)
         if v.scene == .showing || v.scene == .enter {
+            if v.scene == .showing && !v.foreground {
+                center("返回本窗口查看配对码",263,19,mint,.medium)
+                return
+            }
             for i in 0..<6 {
                 let x = 60 + 132*CGFloat(i)
                 let active = v.scene == .enter && v.code.count/5 == i
@@ -134,6 +162,25 @@ enum Paint {
             for i in 0...7 { dot(397+CGFloat(i)*15,278,5,i<4 ? mint : ice) }
             laptop(527,245,ice,false)
         }
+    }
+    private static func control(_ v: Desk) {
+        let sender = v.role == .sender
+        let remote = v.desktop?.remote == true
+        dot(480,42,8,mint)
+        label("USB-C   " + v.interfaceName + "   /   已连接",496,31,213,14,mint,.medium)
+        let title = remote ? (sender ? "正在控制 Mac B" : "Mac A 正在控制这台 Mac")
+                           : (sender ? "键鼠在这台 Mac 上" : "等待 Mac A 移入指针")
+        center(title,121,27,ink,.bold)
+        center(sender ? "主屏幕右边缘稍停即可切到 B，移出 B 的左边缘或按 Esc 返回。" :
+                        "可以切换到其他应用。随时点击菜单栏的 ◼ 或右上角的「断开连接」结束控制。",171,16,dim)
+        rect(R(x:156,y:226,width:588,height:133),16,panel,stroke:edge)
+        laptop(236,248,mint,!remote)
+        laptop(568,248,ice,remote)
+        label(sender ? "A  ·  本机" : "Mac A",201,324,166,14,remote ? dim : mint,.medium,.center)
+        label(sender ? "Mac B" : "B  ·  本机",533,324,166,14,remote ? ice : dim,.medium,.center)
+        center(remote ? "←" : "→",247,36,remote ? mint : ice)
+        center(remote ? "向左返回" : "向右切换",301,14,dim)
+        if !sender { center("输入按本机键盘布局和输入法处理。",404,15,dim) }
     }
     private static func live(_ v:Desk) {
         let a = v.role == .sender

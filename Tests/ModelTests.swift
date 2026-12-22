@@ -60,7 +60,7 @@ struct ModelTests {
             let frame = Frame.symbol(byte)
             let expected: Frame? = byte <= 64 ? frame : nil
             precondition(Frame(frame.data) == expected)
-            if !(1...7).contains(byte) { precondition(Frame(Data([0xd1, byte, 0, 0, 0, 0])) == nil) }
+            if !(1...14).contains(byte) { precondition(Frame(Data([0xd1, byte, 0, 0, 0, 0])) == nil) }
         }
         let bad: [Data] = [
             Data(), Data(repeating: 0, count: Frame.size), Data([0xd2, 1, 0, 0, 0, 0]),
