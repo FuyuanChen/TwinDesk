@@ -3,6 +3,13 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
     private let view = Desk(frame:NSRect(origin:.zero,size:Desk.size))
+    private let wakeEvents: [Notification.Name: Notification.Name] = [
+        NSWorkspace.didWakeNotification: NSWorkspace.willSleepNotification,
+        NSWorkspace.screensDidWakeNotification: NSWorkspace.screensDidSleepNotification,
+        NSWorkspace.sessionDidBecomeActiveNotification: NSWorkspace.sessionDidResignActiveNotification,
+        Notification.Name("com.apple.screenIsUnlocked"): Notification.Name("com.apple.screenIsLocked")
+    ]
+    private var suspendedBy = Set<Notification.Name>()
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         let menu = NSMenu()
@@ -25,21 +32,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeFirstResponder(view)
         NSApp.activate(ignoringOtherApps:true)
         let center = NSWorkspace.shared.notificationCenter
-        for n in [NSWorkspace.willSleepNotification,NSWorkspace.screensDidSleepNotification,NSWorkspace.sessionDidResignActiveNotification] {
-            center.addObserver(self,selector:#selector(suspend),name:n,object:nil)
+        for n in Array(wakeEvents.keys) + Array(wakeEvents.values) {
+            if n.rawValue.hasPrefix("com.apple.screenIs") {
+                DistributedNotificationCenter.default().addObserver(self, selector:#selector(suspend),
+                    name:n, object:nil, suspensionBehavior:.deliverImmediately)
+            } else {
+                center.addObserver(self,selector:#selector(suspend),name:n,object:nil)
+            }
         }
         NotificationCenter.default.addObserver(self, selector:#selector(displaysChanged),
                                                name:NSApplication.didChangeScreenParametersNotification, object:nil)
-        DistributedNotificationCenter.default().addObserver(self, selector:#selector(suspend),
-            name:Notification.Name("com.apple.screenIsLocked"), object:nil, suspensionBehavior:.deliverImmediately)
+        view.restorePairing()
     }
-    @objc func suspend(_ note: Notification) { view.suspend() }
+    @objc func suspend(_ note: Notification) {
+        if let previous = wakeEvents[note.name] {
+            suspendedBy.remove(previous)
+            if suspendedBy.isEmpty { view.resumeAfterWake() }
+        } else {
+            suspendedBy.insert(note.name)
+            view.suspend()
+        }
+    }
     @objc func displaysChanged(_ note: Notification) { view.displaysChanged() }
     func windowDidBecomeKey(_ notification: Notification) {
         window.makeFirstResponder(view)
         view.regainedFocus()
     }
     func applicationDidBecomeActive(_ notification: Notification) { view.regainedFocus() }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag else { return true }
+        view.showWindow()
+        return false
+    }
     func windowDidResignKey(_ notification: Notification) { view.lostFocus() }
     func windowWillMiniaturize(_ notification: Notification) { view.lostFocus() }
     func applicationWillResignActive(_ notification: Notification) {

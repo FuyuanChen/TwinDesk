@@ -64,7 +64,15 @@ enum Paint {
         let option: String?
         switch b.action {
         case .place(let side): option = side == .left ? "←  " + b.name : b.name + "  →"
-        case .background: option = b.name
+        case .background:
+            let tint = b.primary ? mint : C(0xffc594)
+            let fill = b.primary ? C(0x193833) : C(0x302720)
+            rect(box.insetBy(dx:0.5,dy:0.5),8,highlighted ? C(0x364150) : fill,stroke:tint.withAlphaComponent(0.7))
+            label(b.name,box.minX+6,box.midY-10,box.width-58,14,tint,.semibold,.center)
+            let track = R(x:box.maxX-51,y:box.midY-9,width:34,height:18)
+            rect(track,9,b.primary ? mint : C(0x756457))
+            dot(b.primary ? track.maxX-9 : track.minX+9,track.midY,14,b.primary ? bg : ink)
+            return
         default: option = nil
         }
         if let option {
@@ -97,13 +105,24 @@ enum Paint {
         }
         // Offscreen previews have no window or native controls.
         if v.window == nil { for b in v.buttons { button(b, in:b.rect, highlighted:false) } }
-        if !v.issue.isEmpty { center(v.issue,459,14,C(0xffb791),.medium) }
+        if desktop && v.scene == .home && v.canForget {
+            let role = v.savedRole == .receiver ? "B" : "A"
+            let hint = v.paused ? "自动连接已暂停。重新插入 USB 或点「恢复自动连接」。" : "本机为 Mac " + role + "   ·   等待已记住的 Mac 通过 USB 连接"
+            label(v.issue.isEmpty ? hint : v.issue,36,455,v.paused ? 515 : 667,14,v.issue.isEmpty ? mint : C(0xffb791),.medium)
+        }
+        else if !v.issue.isEmpty { center(v.issue,459,14,C(0xffb791),.medium) }
         else if v.needsPermission && v.scene != .opening {
             center("若开关已打开，请按 ⌘Q 退出并重新打开 TwinDesk。仍未生效时，再移除旧授权并添加当前应用。",459,14,C(0xffb791),.medium)
         }
+        else if desktop && v.scene == .consent {
+            center("记住 A 后，再次通过 USB 直连时，A 可自动连接并控制本机，无需再次确认。",446,15,C(0xffc594),.medium)
+        }
+        else if desktop && v.scene == .enter {
+            center("两端都选择记住对方后，插回 USB 即可自动连接。按回车只连接本次。",459,14,dim)
+        }
         else if v.senderOptions {
             center(v.backgroundEnabled ? "后台与快捷键已开启。仅在控制 B 时转发键鼠，按 Esc 返回 A。"
-                                       : "在其他应用或全屏中跨屏、把快捷键发给 B，请先在 A 开启「后台与快捷键」。",459,14,dim)
+                                       : "切到其他应用后想继续跨屏？点击上方「后台与快捷键」开关。",459,14,dim)
         }
         else if v.scene == .home {
             center(desktop ? "B 端需要「辅助功能」权限。仅与身边可信的 Mac 配对。" : "两端都需要确认。只在测试窗口里输入，请使用示例文字。",459,14,dim)
@@ -111,7 +130,7 @@ enum Paint {
         rect(R(x:36,y:500,width:828,height:1),0,edge)
         let footer = desktop ? "仅共享键鼠     ·     不共享剪贴板、文件或屏幕画面" : "窗口失焦即断开     ·     不共享剪贴板或文件"
         label(footer,36,524,550,13,dim)
-        let shortcut = v.desktop?.canStopWithShortcut == true ? "⌃ ⌥ ⌘ .    紧急断开" : "点击菜单栏 ◼ 断开"
+        let shortcut = v.desktop?.canStopWithShortcut == true ? "⌃ ⌥ ⌘ .    紧急断开" : "菜单栏 ◼  →  断开连接"
         label(v.scene == .live ? (desktop ? shortcut : "ESC   结束并清空") : "USB NCM    /    02",570,524,294,13,dim,.medium,.right)
     }
 
@@ -151,7 +170,7 @@ enum Paint {
             hint = "请在 45 秒内完成授权并返回本窗口确认，超时后需重新配对。"
         case .consent where v.mode == .desktop:
             title = "允许 A 操作这台 Mac 的桌面和应用吗？"
-            hint = "允许后，即使切换应用，A 仍可点击、输入和使用快捷键。请确认请求来自你面前的 Mac。"
+            hint = "只允许身边可信的 Mac。连接后窗口会收起，A 可操作桌面。点菜单栏 ◼ 可断开。"
         case .consent: title = "允许 A 端在这里测试吗？"; hint = "另一端已通过配对验证。请确认请求来自你面前的 Mac。"
         default: return
         }
@@ -191,7 +210,7 @@ enum Paint {
         let hint = left ? "从 A 的最左侧移入 B，从 B 的右边缘移回，或按 Esc 返回。"
                         : "从 A 的最右侧移入 B，从 B 的左边缘移回，或按 Esc 返回。"
         center(title,115,27,ink,.bold)
-        center(sender ? hint : "可以切换到其他应用。随时点击菜单栏的 ◼ 或右上角的「断开连接」结束控制。",163,16,dim)
+        center(sender ? hint : "可以切换到其他应用。菜单栏 ◼ 和窗口右上角都可以选择「断开连接」。",163,16,dim)
         rect(R(x:156,y:202,width:588,height:133),16,panel,stroke:edge)
         let a: CGFloat = left ? 568 : 236
         let b: CGFloat = left ? 236 : 568

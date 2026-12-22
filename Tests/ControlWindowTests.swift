@@ -5,8 +5,10 @@ private final class PairingDesk: Desk {
     override var backgroundPermission: Bool { true }
     override func confirmBackground(trusted: Bool, reply: @escaping (Bool) -> Void) {
         precondition(trusted)
-        reply(true)
+        promptCount += 1
+        reply(promptCount > 1)
     }
+    var promptCount = 0
 }
 
 // Opt-in WindowServer integration test. Never activate the app, detach,
@@ -17,6 +19,7 @@ struct ControlWindowTests {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         testPlacementButtons()
+        testMenu()
         guard let screen = NSScreen.screens.first else { fatalError("No display") }
         let frame = screen.frame
         let display = CaptureScreen(id: CGMainDisplayID(), frame: frame, bounds: CGDisplayBounds(CGMainDisplayID()))
@@ -46,6 +49,25 @@ struct ControlWindowTests {
         print("PASS: transparent pointer window receives hits at left, right and manual entry, no shade or badge")
     }
 
+    static func testMenu() {
+        let session = Session(route: .loopback(39010), role:.sender, mode:.desktop)
+        let control = DesktopControl(session:session, side:.right, backgroundEnabled:true)
+        var shown = 0, ended = 0
+        control.showWindow = { shown += 1 }
+        session.update = { if case .closed = $0 { ended += 1 } }
+        let menu = control.makeMenu()
+        control.menuWillOpen(menu)
+        control.configuring = true
+        control.menuDidClose(menu)
+        precondition(control.configuring)
+        control.configuring = false
+        menu.performActionForItem(at: menu.indexOfItem(withTitle:"显示 TwinDesk"))
+        precondition(shown == 1 && ended == 0)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle:"断开连接"))
+        precondition(ended == 1)
+        print("PASS: status menu opens the window without ending the session, explicit disconnect works")
+    }
+
     // Use the native buttons in an unordered window, without USB or any peers.
     private static func testPlacementButtons() {
         let suite = "local.twindesk.placement.\(UUID().uuidString)"
@@ -63,10 +85,11 @@ struct ControlWindowTests {
         button("B 在左侧").performClick(nil)
         precondition(desk.desktopSide == .left && button("B 在左侧").state == .on)
         precondition(button("B 在右侧").state == .off)
-        button("开启后台与快捷键").performClick(nil)
+        precondition(desk.promptCount == 1 && !desk.backgroundEnabled)
+        button("后台与快捷键 · 未开启").performClick(nil)
         precondition(desk.backgroundEnabled && desk.desktopSide == .left)
         desk.scene = .live
-        button("关闭后台与快捷键").performClick(nil)
+        button("后台与快捷键 · 已开启").performClick(nil)
         precondition(!desk.backgroundEnabled && button("B 在左侧").state == .on)
         button("B 在右侧").performClick(nil)
         precondition(desk.desktopSide == .right && button("B 在右侧").state == .on)

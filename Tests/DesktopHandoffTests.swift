@@ -13,10 +13,9 @@ struct DesktopHandoffTests {
         precondition(route(kVK_ANSI_Period, [.maskControl,.maskAlternate,.maskCommand]) == .disconnect)
         precondition(route(kVK_ANSI_Q, [.maskControl,.maskCommand]) == .system)
         precondition(route(kVK_Escape, [.maskCommand,.maskAlternate]) == .system)
-        for type in [CGEventType.tapDisabledByTimeout,.tapDisabledByUserInput] {
-            precondition(DesktopHandoff.route(type, code: 0, flags: [], secure: false) == .unavailable)
-        }
-        precondition(DesktopHandoff.route(.keyDown, code: 0, flags: [], secure: true) == .unavailable)
+        precondition(DesktopHandoff.route(.tapDisabledByTimeout, code: 0, flags: [], secure: false) == .unavailable(.timeout))
+        precondition(DesktopHandoff.route(.tapDisabledByUserInput, code: 0, flags: [], secure: false) == .unavailable(.disabled))
+        precondition(DesktopHandoff.route(.keyDown, code: 0, flags: [], secure: true) == .unavailable(.secureInput))
         print("PASS: Esc, emergency stop, system safety shortcuts, secure input and disabled handoff")
 
         let source = CGEventSource(stateID: .privateState)

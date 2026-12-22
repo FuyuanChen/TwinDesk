@@ -16,12 +16,21 @@ struct CaptureScreen: Equatable {
 
     func covers(y: CGFloat) -> Bool { y > frame.minY && y <= frame.maxY }
 
+    func isOuterEdge(_ p: CGPoint, side: DesktopSide, in screens: [CaptureScreen]) -> Bool {
+        guard contains(p) else { return false }
+        let distance = side == .left ? p.x - frame.minX : frame.maxX - 1 - p.x
+        return distance <= 0.5 && !screens.contains { other in
+            guard other.covers(y: p.y) else { return false }
+            return side == .left ? other.frame.minX < frame.minX : other.frame.maxX > frame.maxX
+        }
+    }
+
     func fraction(at p: CGPoint) -> CGFloat {
         min(1, max(0, (frame.maxY - p.y) / max(1, frame.height - 1)))
     }
 
     func returnPoint(fraction: CGFloat, side: DesktopSide) -> CGPoint {
-        // Inside the edge, but not far enough in to re-arm the switch.
+        // Leave room to move in either direction after returning.
         let inset = min(14, bounds.width / 2)
         return CGPoint(x: side == .left ? bounds.minX + inset : bounds.maxX - inset,
                        y: bounds.minY + min(1, max(0, fraction)) * (bounds.height - 1))
@@ -33,27 +42,35 @@ struct CaptureScreen: Equatable {
 struct DesktopEdge {
     static let tickInterval: TimeInterval = 1.0 / 120
     let side: DesktopSide
+    private let shortApproachAfter: TimeInterval
     private var armed = false
     private var previous: (display: CGDirectDisplayID, distance: CGFloat, time: TimeInterval)?
     private var dwell: (display: CGDirectDisplayID, since: TimeInterval)?
 
-    init(side: DesktopSide) { self.side = side }
+    init(side: DesktopSide, returnedAt: TimeInterval? = nil) {
+        self.side = side
+        shortApproachAfter = returnedAt.map { $0 + 0.12 } ?? -.infinity
+    }
 
     mutating func reached(_ p: CGPoint, in screens: [CaptureScreen], buttons: Int, now: TimeInterval) -> CaptureScreen? {
         guard buttons == 0, let screen = screens.first(where: { $0.contains(p) }) else {
-            self = DesktopEdge(side: side)
+            armed = false
+            previous = nil
+            dwell = nil
             return nil
         }
         // minX and maxX - 1 are the two outermost cursor positions.
         let distance = side == .left ? p.x - screen.frame.minX : screen.frame.maxX - 1 - p.x
         let prior = previous
         previous = (screen.id, distance, now)
-        if distance >= 32 { armed = true }
+        // Returning warps the local cursor 13–14 points inside the edge.
+        // Resist the immediate rebound, then accept short deliberate retries.
+        // An application switch may delay the timer. The previous point
+        // may be the last inner sample before the cursor reaches the edge.
+        let wasInside = prior.map { $0.display == screen.id && $0.distance >= 6 } ?? false
+        if distance >= 32 || (now >= shortApproachAfter && (distance >= 6 || wasInside)) { armed = true }
         // A seam between local displays must never activate the receiver.
-        guard armed, distance <= 0.5, !screens.contains(where: { other in
-            guard other.covers(y: p.y) else { return false }
-            return side == .left ? other.frame.minX < screen.frame.minX : other.frame.maxX > screen.frame.maxX
-        }) else {
+        guard armed, screen.isOuterEdge(p, side: side, in: screens) else {
             dwell = nil
             return nil
         }

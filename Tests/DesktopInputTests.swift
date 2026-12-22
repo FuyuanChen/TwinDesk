@@ -9,6 +9,7 @@ struct DesktopInputTests {
         edge(.right)
         edge(.left)
         multipleDisplays()
+        backgroundReentry()
         entryAndReturn()
         leftEntryAndReturn()
         motion()
@@ -77,7 +78,16 @@ struct DesktopInputTests {
         precondition(!hit(border, 8))
         // Restoring A's cursor must not re-arm the next trip by itself.
         let restored = screen.returnPoint(fraction: 0.5, side: side)
+        edge = DesktopEdge(side: side, returnedAt: 9)
         precondition(!hit(restored.x, 9) && !hit(border, 9 + tick) && !hit(border, 11))
+        // On returning from B we may switch applications and head straight
+        // back out, without travelling 32 points into A.
+        edge = DesktopEdge(side: side, returnedAt: 11.1)
+        precondition(!hit(restored.x, 11.1) && !hit(restored.x, 11.3) && hit(border, 11.3 + tick))
+        // A failed attempt cannot retry at rest. Move in a few points and out.
+        precondition(!hit(border, 11.4) && !hit(border, 11.5))
+        precondition(!hit(border + inward * 6, 11.6) && !hit(border, 11.7) && hit(border, 11.72))
+        precondition(!hit(border + inward * 10, 11.8, 1) && !hit(border, 11.9) && !hit(border, 11.95))
         precondition(!hit(border + inward * 32, 12))
         precondition(!hit(border + inward, 12.2) && !hit(border + inward, 12.4))
         precondition(!hit(border, 12.4 + tick) && hit(border, 12.4 + 3*tick))
@@ -86,6 +96,31 @@ struct DesktopInputTests {
         precondition(hit(border, 13 + 2*tick) && !hit(border, 13 + 3*tick))
         let opposite = size.width - 1 - border
         precondition(!hit(opposite, 14) && !hit(opposite, 15))
+    }
+
+    static func backgroundReentry() {
+        let frame = CGRect(origin: .zero, size: size)
+        let screen = CaptureScreen(id: 1, frame: frame, bounds: frame)
+        for side in [DesktopSide.left, .right] {
+            let border: CGFloat = side == .left ? 0 : size.width - 1
+            let restored = screen.returnPoint(fraction: 0.5, side: side)
+            for i in 0..<1000 {
+                // Switching apps can leave only one inner sample in the
+                // rebound guard, followed by a delayed sample at the edge.
+                let start = Double(i) * 10
+                var edge = DesktopEdge(side: side, returnedAt: start)
+                func sample(_ x: CGFloat, _ time: Double) -> Bool {
+                    edge.reached(CGPoint(x: x, y: CGFloat(i % 800 + 50)),
+                                 in: [screen], buttons: 0, now: start + time) != nil
+                }
+                let delay = 0.125 + Double(i % 200) / 100
+                precondition(!sample(restored.x, 0.005))
+                precondition(!sample(border, delay))
+                precondition(sample(border, delay + 0.015))
+                precondition(!sample(border, delay + 0.03) && !sample(border, delay + 0.2))
+            }
+        }
+        print("PASS: 2000 delayed background re-entries on both sides, no repeat at rest")
     }
 
     static func multipleDisplays() {

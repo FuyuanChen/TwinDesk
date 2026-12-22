@@ -3,13 +3,13 @@ import Carbon.HIToolbox
 
 private extension CaptureScreen {
     static func current() -> [CaptureScreen] {
-        NSScreen.screens.compactMap { screen in
+        NSScreen.screens.compactMap { screen -> CaptureScreen? in
             guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
             else { return nil }
             let bounds = CGDisplayBounds(id)
             guard !bounds.isEmpty, !screen.frame.isEmpty else { return nil }
             return CaptureScreen(id: id, frame: screen.frame, bounds: bounds)
-        }
+        }.sorted { $0.id < $1.id } // Focus can change the enumeration order without changing the layout.
     }
 }
 
@@ -56,7 +56,9 @@ final class ControlWindow: NSWindow {
 final class DesktopCapture: NSObject, NSWindowDelegate {
     private let session: Session
     private var timer: Timer?
-    private var edge: DesktopEdge
+    private var running = false
+    private var watcher: DesktopEdgeWatcher?
+    private var side: DesktopSide
     private var screens: [CaptureScreen] = []
     private var window: ControlWindow?
     private var handoff: DesktopHandoff?
@@ -66,7 +68,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     var configuring = false {
         didSet {
             if configuring { leave(restore: false) }
-            edge = DesktopEdge(side: edge.side)
+            watchEdge()
         }
     }
     private var previousApp: NSRunningApplication?
@@ -78,19 +80,19 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private var hidden = false
     private var detached = false
     var changed: (Bool) -> Void = { _ in }
-    var activationFailed: (String) -> Void = { _ in }
+    var activationFailed: (DesktopHandoff.Failure) -> Void = { _ in }
 
     init(session: Session, side: DesktopSide, backgroundEnabled: Bool) {
         self.session = session
         self.backgroundEnabled = backgroundEnabled
-        edge = DesktopEdge(side: side)
+        self.side = side
     }
 
     func setBackgroundEnabled(_ enabled: Bool) {
         guard backgroundEnabled != enabled else { return }
         leave(restore: false)
-        edge = DesktopEdge(side: edge.side)
         backgroundEnabled = enabled
+        watchEdge()
     }
 
     func resignFocus() {
@@ -98,13 +100,31 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     func setSide(_ side: DesktopSide) {
-        guard side != edge.side else { return }
+        guard side != self.side else { return }
         leave(restore: false)
-        edge = DesktopEdge(side: side)
+        self.side = side
+        watchEdge()
     }
 
     func start() {
+        running = true
         screens = CaptureScreen.current()
+        watchEdge()
+    }
+
+    private func watchEdge(returnedAt: TimeInterval? = nil) {
+        watcher?.stop()
+        watcher = nil
+        guard running, entryScreen == nil, !configuring else { return }
+        watcher = DesktopEdgeWatcher(side: side, screens: screens, returnedAt: returnedAt) { [weak self] source, screen in
+            guard let self, self.watcher === source else { return }
+            let p = NSEvent.mouseLocation
+            guard screen.isOuterEdge(p, side: self.side, in: self.screens) else { return }
+            self.enter(on: screen, at: screen.fraction(at: p))
+        }
+    }
+
+    private func startControlTimer() {
         let t = Timer(timeInterval: DesktopEdge.tickInterval, repeats: true) { [weak self] _ in self?.tick() }
         timer = t
         RunLoop.main.add(t, forMode: .common)
@@ -114,19 +134,19 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let current = CaptureScreen.current()
         guard current != screens else { return }
         screens = current
-        edge = DesktopEdge(side: edge.side)
         // Never warp to the former location of a disconnected display.
         leave(restore: false, reposition: false)
+        watchEdge()
     }
 
     private func tick() {
         guard !configuring else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if let handoff {
-            guard handoff.active else { return interrupted() }
+            guard handoff.active else { return interrupted(DesktopHandoff.blocker ?? .disabled) }
             if now >= nextPermissionCheck {
                 nextPermissionCheck = now + 0.25
-                guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return interrupted() }
+                if let reason = DesktopHandoff.blocker { return interrupted(reason) }
             }
             emit(stream?.flush(now: now) ?? [])
         } else if let window {
@@ -135,7 +155,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                 emit(stream?.flush(now: now) ?? [])
             } else if now > deadline {
                 leave(restore: false)
-                activationFailed("未能激活控制窗口，请在 A 开启「后台与快捷键」或点击「立即控制 Mac B」。")
+                activationFailed(.foreground)
             } else if window.isKeyWindow, NSApp.isActive {
                 capture(window)
             } else if waitingForActivation && NSApp.isActive {
@@ -143,11 +163,6 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                 // in the background. Finish the initial key-window request once.
                 waitingForActivation = false
                 window.makeKeyAndOrderFront(nil)
-            }
-        } else {
-            let p = NSEvent.mouseLocation
-            if let screen = edge.reached(p, in: screens, buttons: NSEvent.pressedMouseButtons, now: now) {
-                enter(on: screen, at: screen.fraction(at: p))
             }
         }
     }
@@ -159,8 +174,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     private func enter(on screen: CaptureScreen, at fraction: CGFloat) {
-        guard entryScreen == nil, timer != nil, !configuring, NSEvent.pressedMouseButtons == 0 else { return }
-        edge = DesktopEdge(side: edge.side)
+        guard entryScreen == nil, running, !configuring, NSEvent.pressedMouseButtons == 0 else { return }
+        watcher?.stop()
+        watcher = nil
+        startControlTimer()
         self.fraction = fraction
         entryScreen = screen
         if backgroundEnabled {
@@ -191,12 +208,12 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         transfer.finish = { [weak self] reason in
             guard let self else { return }
             switch reason {
-            case .disconnect: self.session.stop("已紧急断开桌面控制")
-            case .unavailable: self.interrupted()
+            case .disconnect: self.session.disconnect()
+            case .unavailable(let reason): self.interrupted(reason)
             default: self.leave(restore: false)
             }
         }
-        guard transfer.start() else { return interrupted() }
+        if let reason = transfer.start() { return interrupted(reason) }
         handoff = transfer
         nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.25
         // The session filter consumes local pointer events even when the
@@ -205,9 +222,9 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         beginStream()
     }
 
-    private func interrupted() {
+    private func interrupted(_ reason: DesktopHandoff.Failure) {
         leave(restore: false)
-        activationFailed("后台控制不可用，已交还 A。请检查 A 的辅助功能权限、退出安全输入，再重新移入。")
+        activationFailed(reason)
     }
 
     private func capture(_ overlay: ControlWindow) {
@@ -237,7 +254,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
 
     private func beginStream() {
         stream = DesktopStream(size: session.desktopSize, verticalFraction: fraction,
-                               now: ProcessInfo.processInfo.systemUptime, side: edge.side,
+                               now: ProcessInfo.processInfo.systemUptime, side: side,
                                doubleClickInterval: NSEvent.doubleClickInterval)
         changed(true)
         let flags = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
@@ -260,7 +277,9 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     func leave(restore: Bool = true, notify: Bool = true, reposition: Bool = true) {
         guard let screen = entryScreen else { return }
         entryScreen = nil
-        edge = DesktopEdge(side: edge.side)
+        let wasControlling = stream != nil
+        timer?.invalidate()
+        timer = nil
         handoff?.stop()
         handoff = nil
         let overlay = window
@@ -268,12 +287,11 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         overlay?.delegate = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        let wasControlling = stream != nil
         fraction = stream?.verticalFraction ?? fraction
         stream = nil
         if reposition && wasControlling && CGDisplayIsActive(screen.id) != 0 &&
            CGDisplayBounds(screen.id) == screen.bounds {
-            CGWarpMouseCursorPosition(screen.returnPoint(fraction: fraction, side: edge.side))
+            CGWarpMouseCursorPosition(screen.returnPoint(fraction: fraction, side: side))
         }
         if detached { CGAssociateMouseAndMouseCursorPosition(1); detached = false }
         if hidden {
@@ -290,9 +308,13 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             changed(false)
             session.send(.leave)
         }
+        watchEdge(returnedAt: wasControlling ? ProcessInfo.processInfo.systemUptime : nil)
     }
 
     func stop() {
+        running = false
+        watcher?.stop()
+        watcher = nil
         timer?.invalidate()
         timer = nil
         leave(notify: false)

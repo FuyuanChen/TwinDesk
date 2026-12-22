@@ -7,6 +7,8 @@ import Network
 final class Discovery {
     static let request = Data("TDS1?".utf8)
     static let reply = Data("TDS1!".utf8)
+    private let requestPrefix: Data
+    private let replyPrefix: Data
     private let route: CableRoute
     private let role: Role
     private let key: Data
@@ -19,7 +21,11 @@ final class Discovery {
     private var failed: ((String) -> Void)?
     private var started = false
 
-    init(route: CableRoute, role: Role, publicKey: Data) {
+    init(route: CableRoute, role: Role, publicKey: Data, reconnecting: Bool = false) {
+        // Keep manual pairing (including 0.3.x) isolated from remembered
+        // peers. Discovery reveals no long-lived identifier or credential.
+        requestPrefix = reconnecting ? Data("TDR1?".utf8) : Self.request
+        replyPrefix = reconnecting ? Data("TDR1!".utf8) : Self.reply
         self.route = route
         self.role = role
         self.key = publicKey
@@ -82,15 +88,15 @@ final class Discovery {
         #if LAB_TESTING
         if route.nic.type == .loopback { broadcast = local.s_addr }
         #endif
-        send(Self.request + key, to: address(broadcast, port: route.port.rawValue))
+        send(requestPrefix + key, to: address(broadcast, port: route.port.rawValue))
     }
 
     private func read() {
         guard reader != nil else { return }
         var remote = sockaddr_in()
-        var data = Data(count: Self.reply.count + 64)
+        var data = Data(count: replyPrefix.count + 64)
         let length = exchange(&data, &remote, sending: false)
-        let prefix = role == .receiver ? Self.request : Self.reply + key
+        let prefix = role == .receiver ? requestPrefix : replyPrefix + key
         let ip = remote.sin_addr.s_addr
         guard length == prefix.count + 32, data.starts(with: prefix),
               remote.sin_family == AF_INET, remote.sin_port != 0,
@@ -101,7 +107,7 @@ final class Discovery {
         if let selected {
             guard ready, selected.peer.sin_addr.s_addr == ip,
                   selected.peer.sin_port == remote.sin_port, selected.key == peerKey else { return }
-            return send(Self.reply + peerKey + key, to: remote)
+            return send(replyPrefix + peerKey + key, to: remote)
         }
         guard route.current else { return fail("USB 接口已改变，请重新配对") }
         selected = (remote, peerKey)
@@ -115,7 +121,7 @@ final class Discovery {
     func readyToReply() {
         guard role == .receiver, reader != nil, !ready, let selected else { return }
         ready = true
-        send(Self.reply + selected.key + key, to: selected.peer)
+        send(replyPrefix + selected.key + key, to: selected.peer)
     }
 
     private func send(_ packet: Data, to target: sockaddr_in) {

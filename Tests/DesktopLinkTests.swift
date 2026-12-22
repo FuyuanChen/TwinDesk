@@ -95,7 +95,11 @@ struct DesktopLinkTests {
         let b = Session(route: route, role: .receiver, mode: receiver)
         let size = CGSize(width: 1440, height: 900)
         let ticks = sender == receiver ? motion() : []
-        let samples = initial + ticks.flatMap { $0 }
+        let activeSamples = initial + ticks.flatMap { $0 }
+        let beforePause: [Frame] = [.desktop(.move(20, 0)), .desktop(.move(80, 50))]
+        let afterPause: [Frame] = [.desktop(.move(120, 80)), .leave] + crossing(.right)
+        let samples = activeSamples + beforePause + afterPause
+        var idleStream = DesktopStream(size: size, verticalFraction: 0, now: 0)
         var sent = [TimeInterval](), delays = [TimeInterval]()
         var paired = false, approved = false
         var index = 0, closed = 0
@@ -148,12 +152,24 @@ struct DesktopLinkTests {
                     delays.append((ProcessInfo.processInfo.systemUptime - sent[offset]) * 1000)
                 }
                 index += 1
-                if index == samples.count {
+                if index == activeSamples.count {
                     precondition(delays.count == 60)
                     delays.sort()
                     print("PASS: 60 moves at 120 Hz, Cmd-Tab/C/Space, Ctrl-arrows and re-entry")
                     // Nearest ranks for 60 samples are 30 and 57. No timing thresholds.
                     print(String(format: "Loopback send to decode p50 %.3f ms, p95 %.3f ms", delays[29], delays[56]))
+                    for f in idleStream.begin([]) { a.send(f) }
+                    for f in idleStream.move(dx: 60, dy: 50, now: 0.01) { a.send(f) }
+                } else if index == activeSamples.count + beforePause.count {
+                    // Keep control on B. Only heartbeats cross the link for
+                    // longer than the four-second live session deadline.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
+                        for f in idleStream.move(dx: 40, dy: 30, now: 4.51) { a.send(f) }
+                        for f in idleStream.move(dx: -140, dy: 0, now: 4.52) { a.send(f) }
+                        for f in crossing(.right) { a.send(f) }
+                    }
+                } else if index == samples.count {
+                    print("PASS: same desktop session survives 4.5 s idle on B, resumes motion, returns, re-enters and leaves")
                     a.stop()
                 }
             case .closed(let reason): didClose(reason)

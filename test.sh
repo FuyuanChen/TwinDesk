@@ -11,7 +11,7 @@ compile() {
     /usr/bin/codesign --verify --strict "${!#}"
 }
 if [[ "${1:-}" == "--window-hit-test" ]]; then
-    compile Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Sources/Discovery.swift \
+    compile -D LAB_TESTING Sources/USBLink.swift Sources/Model.swift Sources/RememberedPeer.swift Sources/Session.swift Sources/Discovery.swift \
         Sources/Desktop*.swift Sources/Desk.swift Sources/Paint.swift Tests/ControlWindowTests.swift -o "$d/hit"
     "$d/hit"
     exit 0
@@ -27,16 +27,18 @@ compile Sources/Model.swift Sources/DesktopInput.swift Sources/DesktopOutput.swi
 "$d/input"
 "$d/output"
 "$d/handoff"
-compile Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Sources/Discovery.swift Tests/RouteTests.swift -o "$d/route"
+compile Sources/USBLink.swift Sources/Model.swift Sources/RememberedPeer.swift Sources/Session.swift Sources/Discovery.swift Tests/RouteTests.swift -o "$d/route"
 "$d/route"
 if [[ "${1:-}" == "--loopback" ]]; then
-    base=(Sources/USBLink.swift Sources/Model.swift Sources/Session.swift Sources/Discovery.swift)
+    base=(Sources/USBLink.swift Sources/Model.swift Sources/RememberedPeer.swift Sources/Session.swift Sources/Discovery.swift)
     compile -D LAB_TESTING "${base[@]}" Tests/DiscoveryTests.swift -o "$d/discovery"
+    compile -D LAB_TESTING "${base[@]}" Tests/ReconnectTests.swift -o "$d/reconnect"
     compile -D LAB_TESTING "${base[@]}" Tests/LinkTests.swift -o "$d/link"
     compile -D LAB_TESTING "${base[@]}" Sources/DesktopInput.swift Tests/DesktopLinkTests.swift -o "$d/desktop"
     compile -D LAB_TESTING "${base[@]}" Sources/Desktop*.swift Sources/Desk.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
     "$d/discovery"
     "$d/link"
     "$d/desktop"
+    "$d/reconnect"
     "$d/views"
 fi

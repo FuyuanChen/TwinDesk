@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Security
+import CryptoKit
 
 // Both discovery and TLS must use the one selected USB interface.
 struct CableRoute {
@@ -106,32 +107,73 @@ final class Session {
     private var incoming = 0
     private var connected = false
     private var ended = false
+    private(set) var userStopped = false
+    private var reconnecting = false
+    private var pendingPeer: RememberedPeer?
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     var update: (SessionUpdate) -> Void = { _ in }
     var desktopSize: CGSize { CGSize(width: CGFloat(gate.width), height: CGFloat(gate.height)) }
+    // Only the approved, live manual desktop session may enroll a peer.
+    // A reconnect never replaces the credential used to authenticate it.
+    var rememberedPeer: RememberedPeer? {
+        guard !ended, connected, gate.stage == .live else { return nil }
+        return pendingPeer
+    }
     init(route: CableRoute, role: Role, mode: Mode = .window) {
         self.route = route
         self.role = role
         gate = Gate(role: role, mode: mode)
     }
     func start(_ invite: Invitation) {
+        let ephemeral = PairingKey()
+        begin(publicKey: ephemeral.publicKey, reconnecting: false) { [role] key in
+            try ephemeral.sessionKey(peer: key, invitation: invite, role: role)
+        }
+    }
+
+    func reconnect(_ peer: RememberedPeer) {
+        guard !ended, timer == nil else { return }
+        guard gate.mode == .desktop, peer.role == role, peer.secret.count == 32 else {
+            return stop("已保存的设备与当前角色或模式不匹配，请重新配对")
+        }
+        // TLS authenticates a fresh X25519 exchange bound to the enrolled
+        // secret and both public keys in A/B order. Never reuse a TLS PSK.
+        let local = Curve25519.KeyAgreement.PrivateKey()
+        let publicKey = local.publicKey.rawRepresentation
+        begin(publicKey: publicKey, reconnecting: true) { [role] key in
+            let remote = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: key)
+            let shared = try local.sharedSecretFromKeyAgreement(with: remote)
+            let ordered = role == .sender ? publicKey + key : key + publicKey
+            let psk = shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: peer.secret,
+                sharedInfo: Data("TwinDesk USB desktop reconnect TLS v1".utf8) + ordered, outputByteCount: 32)
+            return psk.withUnsafeBytes { Data($0) }
+        }
+    }
+
+    private func begin(publicKey: Data, reconnecting: Bool, sessionKey: @escaping (Data) throws -> Data) {
         guard !ended, timer == nil else { return }
         guard route.current else { return stop("USB 接口不可用") }
+        self.reconnecting = reconnecting
         let timer = DispatchSource.makeTimerSource(queue:.main)
         self.timer = timer
         timer.schedule(deadline:.now() + 1, repeating:1)
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
-        let ephemeral = PairingKey()
-        let probe = Discovery(route: route, role: role, publicKey: ephemeral.publicKey)
+        let probe = Discovery(route: route, role: role, publicKey: publicKey, reconnecting: reconnecting)
         discovery = probe
         deadline = now + (role == .receiver ? 180 : 15)
         probe.start(found: { [weak self] address, key in
             guard let self, !self.ended, self.peer == nil else { return }
             guard self.now <= self.deadline, self.route.current,
-                  let dst = self.route.destination(for: address), key != ephemeral.publicKey,
-                  let psk = try? ephemeral.sessionKey(peer: key, invitation: invite, role: self.role)
-            else { return self.stop("USB 配对请求无效或已过期，请重新生成配对码") }
+                  let dst = self.route.destination(for: address), key != publicKey,
+                  let psk = try? sessionKey(key)
+            else { return self.stop(reconnecting ? "USB 重连请求无效或已过期" : "USB 配对请求无效或已过期，请重新生成配对码") }
+            if !reconnecting && self.gate.mode == .desktop {
+                let secret = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: psk),
+                    salt: Data("TwinDesk USB desktop enrollment v1".utf8),
+                    info: Data("remembered peer".utf8), outputByteCount: 32)
+                self.pendingPeer = RememberedPeer(role: self.role, secret: secret.withUnsafeBytes { Data($0) })
+            }
             self.peer = dst
             self.connect(dst, using: self.route.parameters(psk, role: self.role))
         }, failed: { [weak self] reason in self?.stop(reason) })
@@ -194,7 +236,7 @@ final class Session {
                 print("Loopback connection error:",err)
                 #endif
                 switch err {
-                case .tls: self.stop("配对验证失败，请在 B 端重新生成 6 位配对码")
+                case .tls: self.stop(self.reconnecting ? "已保存的设备验证失败，请重新配对" : "配对验证失败，请在 B 端重新生成 6 位配对码")
                 default: self.stop("无法连接，请检查 USB、网络授权和对端窗口")
                 }
             case .waiting where self.connected, .cancelled:
@@ -269,9 +311,14 @@ final class Session {
         incoming = 0
         if gate.stage == .live { write(.heartbeat) }
     }
+    func disconnect() {
+        userStopped = true
+        stop("已断开桌面控制")
+    }
     func stop(_ reason: String = "会话已结束") {
         guard !ended else { return }
         ended = true
+        pendingPeer = nil
         discovery?.stop(); discovery = nil
         timer?.cancel(); timer = nil
         listener?.cancel(); listener = nil

@@ -4,8 +4,32 @@ import Carbon.HIToolbox
 /// One active handoff, created only after A opts in, B approves and A crosses
 /// the edge. It owns no input history. Returning to A invalidates the port.
 final class DesktopHandoff {
+    enum Failure: Equatable {
+        case permission, secureInput, filter, timeout, disabled, foreground
+
+        var label: String {
+            switch self {
+            case .permission: return "待授权"
+            case .secureInput: return "安全输入"
+            case .filter: return "接管失败"
+            case .timeout: return "响应超时"
+            case .disabled: return "系统暂停"
+            case .foreground: return "后台未开"
+            }
+        }
+        var message: String {
+            switch self {
+            case .permission: return "请在 A 的辅助功能中允许当前 TwinDesk Lab，然后开启「后台与快捷键」。"
+            case .secureInput: return "A 正在使用安全输入。请离开密码输入框，再从屏幕内侧移向边缘。"
+            case .filter: return "A 无法接管完整的键鼠输入。请检查辅助功能授权，必要时重新打开应用。"
+            case .timeout: return "A 的键鼠响应超时，已交还本机。请将指针向内移动一小段再试。"
+            case .disabled: return "系统已暂停键鼠转发，控制权在 A。请确认系统状态后重新移向边缘。"
+            case .foreground: return "未能激活控制窗口。请在 A 开启「后台与快捷键」，或点「立即控制 Mac B」。"
+            }
+        }
+    }
     enum Route: Equatable {
-        case forward, returnLocal, disconnect, system, unavailable
+        case forward, returnLocal, disconnect, system, unavailable(Failure)
     }
 
     private static let types: [CGEventType] = [
@@ -17,9 +41,9 @@ final class DesktopHandoff {
     private static let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
 
     static func route(_ type: CGEventType, code: Int64, flags: CGEventFlags, secure: Bool) -> Route {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput || secure {
-            return .unavailable
-        }
+        if type == .tapDisabledByTimeout { return .unavailable(.timeout) }
+        if type == .tapDisabledByUserInput { return .unavailable(.disabled) }
+        if secure { return .unavailable(.secureInput) }
         guard types.contains(type) else { return .system }
         if type == .keyDown {
             if code == kVK_ANSI_Period && flags.contains([.maskCommand, .maskControl, .maskAlternate]) {
@@ -58,8 +82,15 @@ final class DesktopHandoff {
         }
     }
 
-    func start() -> Bool {
-        guard port == nil, AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return false }
+    static var blocker: Failure? {
+        if !AXIsProcessTrusted() { return .permission }
+        if IsSecureEventInputEnabled() { return .secureInput }
+        return nil
+    }
+
+    func start() -> Failure? {
+        guard port == nil else { return .filter }
+        if let blocker = Self.blocker { return blocker }
         let callback: CGEventTapCallBack = { _, type, event, context in
             guard let context else { return Unmanaged.passUnretained(event) }
             let handoff = Unmanaged<DesktopHandoff>.fromOpaque(context).takeUnretainedValue()
@@ -67,17 +98,17 @@ final class DesktopHandoff {
         }
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                     options: .defaultTap, eventsOfInterest: Self.mask, callback: callback,
-                    userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+                    userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return .filter }
         port = tap
         guard let runSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             stop()
-            return false
+            return .filter
         }
         source = runSource
         CFRunLoopAddSource(CFRunLoopGetMain(), runSource, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        guard active && Self.hasCompleteFilter() else { stop(); return false }
-        return true
+        guard active && Self.hasCompleteFilter() else { stop(); return .filter }
+        return nil
     }
 
     private func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -87,7 +118,7 @@ final class DesktopHandoff {
         let route = Self.route(type, code: code, flags: event.flags, secure: secure)
         switch route {
         case .forward:
-            guard let input = NSEvent(cgEvent: event) else { finish(.unavailable); return nil }
+            guard let input = NSEvent(cgEvent: event) else { finish(.unavailable(.filter)); return nil }
             deliver(input)
             return nil
         case .returnLocal, .disconnect:

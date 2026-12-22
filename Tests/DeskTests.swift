@@ -1,6 +1,14 @@
 // Offscreen: no windows, system input injection, pasteboard, USB peers or real keystrokes.
 import AppKit
 
+final class MemoryStore: PeerStore {
+    var record: RememberedPeer?
+    var loads = 0
+    override func load() throws -> RememberedPeer? { loads += 1; return record }
+    override func save(_ peer: RememberedPeer) throws { record = peer }
+    override func forget() throws { record = nil }
+}
+
 final class TestDesk: Desk {
     var cursor = NSPoint(x:200,y:250)
     var active = true
@@ -43,7 +51,7 @@ struct DeskTests {
         DispatchQueue.main.asyncAfter(deadline:.now()+0.02) { until(check,then:action) }
     }
     static func main() {
-        DispatchQueue.main.asyncAfter(deadline:.now()+16) { fail("timeout") }
+        DispatchQueue.main.asyncAfter(deadline:.now()+30) { fail("timeout") }
         DispatchQueue.main.async {
             precondition(a.mode == .desktop && b.mode == .desktop)
             sideTest()
@@ -78,6 +86,7 @@ struct DeskTests {
         precondition(desk.desktopSide == .right && choices().isEmpty)
         desk.role = .receiver // Previously used as B on this Mac.
         desk.act(.join)
+        desk.answer(false)
         precondition(desk.role == .sender && choices().count == 2)
         precondition(choices().filter { $0.primary }.map { $0.action } == [.place(.right)])
         desk.type("0")
@@ -121,6 +130,9 @@ struct DeskTests {
         }
         let desk = sender(trusted: false)
         precondition(!desk.backgroundEnabled && desk.buttons.contains { $0.action == .background })
+        precondition(desk.prompt != nil && !desk.settingsOpened)
+        desk.answer(false)
+        precondition(sender(trusted: true).prompt == nil) // Respect the foreground-only choice.
         desk.type("1")
         desk.act(.background)
         desk.answer(false)
@@ -136,8 +148,7 @@ struct DeskTests {
         desk.trusted = true
         desk.active = true
         desk.regainedFocus()
-        precondition(!desk.backgroundEnabled)
-        desk.act(.background)
+        precondition(desk.prompt != nil && !desk.backgroundEnabled)
         desk.answer(false)
         precondition(!desk.backgroundEnabled)
         desk.act(.background)
@@ -214,7 +225,108 @@ struct DeskTests {
                 until({ a.scene == .home }) {
                     print("PASS: B updates permissions in background and foreground, still requiring manual approval")
                     print("PASS: unchanged B main display preserves pairing, replacing it disconnects both peers")
-                    windowTest()
+                    watcherTest()
+                }
+            }
+        }
+    }
+    static func watcherTest() {
+        let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let screen = CaptureScreen(id: 1, frame: bounds, bounds: bounds)
+        var samples = 0
+        var watcher: DesktopEdgeWatcher?
+        let ran = DispatchSemaphore(value: 0)
+        watcher = DesktopEdgeWatcher(side: .right, screens: [screen], sample: {
+            precondition(!Thread.isMainThread)
+            samples += 1
+            if samples == 6 { ran.signal() }
+            return (CGPoint(x: samples == 1 ? 1200 : 1439, y: 455), 0)
+        }, reached: { current, result in
+            precondition(Thread.isMainThread && watcher === current && result == screen)
+            current.stop()
+            watcher = nil
+            print("PASS: background edge queue keeps sampling while main thread is busy")
+            backgroundPair()
+        })
+        precondition(ran.wait(timeout: .now() + 2) == .success)
+    }
+    static func backgroundPair() {
+        let suite = "local.twindesk.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let storeA = MemoryStore(), storeB = MemoryStore()
+        let frame = NSRect(origin:.zero, size:Desk.size)
+        let sender = TestDesk(frame: frame, defaults:defaults, peerStore:storeA)
+        let receiver = TestDesk(frame: frame, defaults:defaults, peerStore:storeB)
+        let usb = CableRoute.loopback(UInt16.random(in:41000...41799))
+        sender.trusted = true
+        sender.act(.join)
+        sender.answer(true)
+        receiver.granted = true
+        receiver.pair(.receiver, route:usb, invite:invitation)
+        until({ receiver.scene == .showing }) {
+            sender.pair(.sender, route:usb, invite:invitation, remember:true)
+            sender.active = false
+            sender.lostFocus()
+            precondition(sender.scene == .dialing && sender.backgroundEnabled)
+            until({ sender.scene == .waiting && receiver.scene == .consent }) {
+                sender.lostFocus()
+                precondition(sender.scene == .waiting && sender.desktop == nil)
+                precondition(storeA.record == nil && storeB.record == nil)
+                receiver.act(.allowRemember)
+                until({ sender.desktop != nil && receiver.desktop != nil }) {
+                    precondition(storeA.record?.role == .sender && storeB.record?.role == .receiver)
+                    precondition(storeA.record?.secret == storeB.record?.secret)
+                    precondition(sender.shouldHideAfterPairing && receiver.shouldHideAfterPairing)
+                    for _ in 0..<100 {
+                        for desk in [sender, receiver] {
+                            desk.active = false
+                            desk.desktop?.resignFocus()
+                            desk.lostFocus()
+                            desk.active = true
+                            desk.regainedFocus()
+                            precondition(desk.desktop != nil && desk.scene == .live)
+                        }
+                    }
+                    sender.act(.background)
+                    precondition(!sender.shouldHideAfterPairing && receiver.shouldHideAfterPairing)
+                    sender.end()
+                    until({ receiver.scene == .home }) {
+                        print("PASS: opted-in A can go to background while waiting for B, both sessions survive 100 focus changes")
+                        precondition(sender.paused && !receiver.paused)
+                        sender.tryReconnect(usb)
+                        precondition(sender.paused && sender.scene == .home)
+                        sender.detachedUSB()
+                        precondition(!sender.paused)
+                        let restoredA = TestDesk(frame:frame, defaults:defaults, peerStore:storeA)
+                        let restoredB = TestDesk(frame:frame, defaults:defaults, peerStore:storeB)
+                        restoredA.trusted = true
+                        restoredA.restorePairing()
+                        restoredB.restorePairing()
+                        let fresh = CableRoute.loopback(UInt16.random(in:44000...45999))
+                        restoredA.active = false
+                        restoredB.active = false
+                        restoredB.suspend()
+                        restoredB.tryReconnect(fresh)
+                        restoredB.resumeAfterWake()
+                        restoredB.tryReconnect(fresh)
+                        precondition(restoredB.issue.contains("辅助功能"))
+                        restoredB.granted = true
+                        restoredB.tryReconnect(fresh)
+                        restoredA.tryReconnect(fresh)
+                        until({ restoredA.desktop != nil && restoredB.desktop != nil }) {
+                            precondition(storeA.loads == 1 && storeB.loads == 1)
+                            restoredB.end()
+                            precondition(restoredB.paused)
+                            restoredB.active = true
+                            restoredB.act(.forget)
+                            precondition(storeB.record == nil && restoredB.savedRole == nil && !restoredB.canForget)
+                            until({ restoredA.scene == .home }) {
+                                defaults.removePersistentDomain(forName:suite)
+                                print("PASS: saved desktop reconnects in background after restart with permission, pause and forget")
+                                windowTest()
+                            }
+                        }
+                    }
                 }
             }
         }
