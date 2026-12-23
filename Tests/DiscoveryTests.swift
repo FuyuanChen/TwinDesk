@@ -98,6 +98,34 @@ struct DiscoveryTests {
             a.stop()
             b.stop()
             print("PASS: scoped UDP loopback, automatic retries and single delivery")
+            replaceListener()
+        }
+    }
+
+    // A receiver can switch from an automatic probe to manual pairing in
+    // one main-queue turn. The old read source closes its descriptor later.
+    static func replaceListener() {
+        let first = Discovery(route: route, role: .receiver, publicKey: keyA, reconnecting: true)
+        let second = Discovery(route: route, role: .receiver, publicKey: keyB)
+        let third = Discovery(route: route, role: .receiver, publicKey: keyA)
+        let sender = Discovery(route: route, role: .sender, publicKey: keyA)
+        var replies = 0, rejected = 0
+        first.start(found: { _, _ in fail("stale listener") }, failed: fail)
+        first.stop()
+        second.start(found: { _, _ in second.readyToReply() }, failed: fail)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            third.start(found: { _, _ in fail("listener preemption") }, failed: { _ in rejected += 1 })
+            sender.start(found: { _, key in
+                precondition(key == keyB)
+                replies += 1
+            }, failed: fail)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+            precondition(replies == 1 && rejected == 1)
+            sender.stop()
+            third.stop()
+            second.stop()
+            print("PASS: immediate receiver restart, bounded bind retries and no listener preemption")
             exit(0)
         }
     }

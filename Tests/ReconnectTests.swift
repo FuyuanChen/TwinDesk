@@ -18,15 +18,20 @@ struct ReconnectTests {
                 print("PASS: first approval yields matching role-bound credentials")
                 connect(pair) { saved in
                     print("PASS: fresh sessions reconnect without a code and wait for local approval")
-                    rejectInvalidRoles(saved)
-                    rejectWrongCredential(saved)
+                    connect(saved, legacy: .sender) { _ in
+                        connect(saved, legacy: .receiver) { _ in
+                            print("PASS: old sender and old receiver can each reconnect to the new single-peer client")
+                            rejectInvalidRoles(saved)
+                            rejectExpiredApproval(saved) { rejectWrongCredential(saved) }
+                        }
+                    }
                 }
             }
         }
         dispatchMain()
     }
 
-    static func connect(_ saved: Pair?, then next: @escaping (Pair) -> Void) {
+    static func connect(_ saved: Pair?, legacy: Role? = nil, then next: @escaping (Pair) -> Void) {
         let route = CableRoute.loopback(UInt16.random(in: 42000...43999))
         let a = Session(route: route, role: .sender, mode: .desktop)
         let b = Session(route: route, role: .receiver, mode: .desktop)
@@ -40,7 +45,8 @@ struct ReconnectTests {
             guard let pair, received == frames.count else { fail(reason) }
             closed += 1
             if closed == 2 {
-                guard a.rememberedPeer == nil, b.rememberedPeer == nil else {
+                guard a.rememberedPeer == nil, b.rememberedPeer == nil,
+                      a.authenticatedPeer == nil, b.authenticatedPeer == nil else {
                     fail("stopped session still offers enrollment")
                 }
                 DispatchQueue.main.async { next(pair) }
@@ -55,7 +61,8 @@ struct ReconnectTests {
                     fail("sender activated before approval or got the wrong size")
                 }
                 if let saved {
-                    guard a.rememberedPeer == nil, b.rememberedPeer == nil else {
+                    guard a.rememberedPeer == nil, b.rememberedPeer == nil,
+                          a.authenticatedPeer == saved.sender, b.authenticatedPeer == saved.receiver else {
                         fail("reconnect unexpectedly enrolled a new credential")
                     }
                     pair = saved
@@ -75,7 +82,8 @@ struct ReconnectTests {
         b.update = { event in
             switch event {
             case .listening:
-                if let saved { a.reconnect(saved.sender) }
+                if let saved, legacy == .sender { a.reconnectLegacy(saved.sender) }
+                else if let saved { a.reconnect(saved.sender) }
                 else if let invite { a.start(invite) }
             case .prompt:
                 guard a.rememberedPeer == nil, b.rememberedPeer == nil else {
@@ -101,7 +109,8 @@ struct ReconnectTests {
             default: fail("unexpected receiver update")
             }
         }
-        if let saved { b.reconnect(saved.receiver) }
+        if let saved, legacy == .receiver { b.reconnectLegacy(saved.receiver) }
+        else if let saved { b.reconnect(saved.receiver) }
         else if let invite { b.start(invite) }
     }
 
@@ -120,6 +129,43 @@ struct ReconnectTests {
             guard rejected, session.rememberedPeer == nil else { fail("invalid role or mode accepted") }
         }
         print("PASS: wrong roles and window mode rejected before discovery")
+    }
+
+    static func rejectExpiredApproval(_ saved: Pair, then next: @escaping () -> Void) {
+        let route = CableRoute.loopback(UInt16.random(in: 46000...47999))
+        let a = Session(route: route, role: .sender, mode: .desktop)
+        let b = Session(route: route, role: .receiver, mode: .desktop)
+        var closed = 0
+        func done() {
+            closed += 1
+            if closed == 2 {
+                precondition(a.authenticatedPeer == nil && b.authenticatedPeer == nil)
+                print("PASS: expired consent cannot be approved or reused while timer callback is pending")
+                DispatchQueue.main.async(execute: next)
+            }
+        }
+        a.update = { event in
+            switch event {
+            case .pairing: break
+            case .closed: done()
+            default: fail("sender activated after approval deadline")
+            }
+        }
+        b.update = { event in
+            switch event {
+            case .listening: a.reconnect(saved.sender)
+            case .prompt:
+                b.expireForTesting()
+                b.approveDesktop(width: 100, height: 100)
+                b.approveDesktop(width: 100, height: 100)
+                precondition(b.desktopSize.width == 0 && b.desktopSize.height == 0 && b.authenticatedPeer == nil)
+            case .closed(let reason):
+                precondition(reason.contains("超时"))
+                done()
+            default: fail("receiver accepted expired approval")
+            }
+        }
+        b.reconnect(saved.receiver)
     }
 
     static func rejectWrongCredential(_ saved: Pair) {

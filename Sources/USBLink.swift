@@ -4,20 +4,28 @@ import IOKit
 import IOKit.network
 
 /// A local address candidate only. IOKit cannot authenticate the peer.
-struct USBLink: Equatable {
+struct USBLink: Hashable {
     let name: String
     let index: UInt32
     let address: String
 
-    static func available() -> [USBLink] { scan(diagnose: false).links }
+    static func available() -> [USBLink] { scan(diagnose: false).usable }
     static func connectionHint() -> String { scan(diagnose: true).hint }
 
     struct Scan {
         var links = [USBLink]()
         var activeNCM = false
 
+        // An alias on one interface must never look like a second computer.
+        // If that interface is ambiguous, leave independent cables usable.
+        var usable: [USBLink] {
+            let groups = Dictionary(grouping: links, by: \.index)
+            return links.filter { groups[$0.index]?.count == 1 }
+        }
+
         var hint: String {
-            if links.count > 1 { return "检测到多个可用的 USB 网络地址，请只保留一条直连链路后重试" }
+            if usable.count > 1 { return "检测到多个 USB 连接，请选择要配对的接口" }
+            if links.count > 1 { return "同一 USB 接口有多个本地地址，请检查网络设置" }
             if links.count == 1 { return "USB 网络状态已变化，请重新配对" }
             if activeNCM { return "已识别 USB 连接，链路本地 IPv4 地址尚未就绪，请稍后重试" }
             return "未检测到 Apple USB 网络连接，请用 USB-C 数据线直连两台 Mac"
@@ -70,6 +78,14 @@ struct USBLink: Equatable {
         }
     }
 
+    // AppleUSBDeviceNCMData instances can outlive an unplug. Do not keep
+    // a stale IPv4 route when the driver explicitly says the cable is down.
+    // Older providers without media status still use the BSD UP/RUNNING flags.
+    static func mediaReady(_ status: Int?, requireKnown: Bool) -> Bool {
+        guard let status, status & Int(kIONetworkLinkValid) != 0 else { return !requireKnown }
+        return status & Int(kIONetworkLinkActive) != 0
+    }
+
     // Pure selection logic for fixtures. IPv4 is a host-order integer.
     static func candidate(name: String, index: UInt32, flags: UInt32, ipv4: UInt32,
                           path: @autoclosure () -> NCMPath?) -> USBLink? {
@@ -99,13 +115,9 @@ struct USBLink: Equatable {
               IOObjectConformsTo(interface, "AppleUSBDeviceNCMPrivateEthernetInterface") == 0,
               let driver = parent(of: interface) else { return nil }
         defer { IOObjectRelease(driver) }
-        // Mac USB device interfaces can exist even with the cable unplugged.
-        if requireActive {
-            let mask = Int(kIONetworkLinkValid) | Int(kIONetworkLinkActive)
-            guard let status = IORegistryEntryCreateCFProperty(driver, kIOLinkStatus as CFString,
-                                                               kCFAllocatorDefault, 0)?
-                              .takeRetainedValue() as? NSNumber, status.intValue & mask == mask else { return nil }
-        }
+        let status = IORegistryEntryCreateCFProperty(driver, kIOLinkStatus as CFString,
+                                                    kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber
+        guard mediaReady(status?.intValue, requireKnown: requireActive) else { return nil }
         guard let driverClass = IOObjectCopyClass(driver)?.takeRetainedValue() as String?,
               let provider = parent(of: driver) else { return nil }
         defer { IOObjectRelease(provider) }

@@ -11,7 +11,7 @@ struct CableRoute {
     let port: NWEndpoint.Port
 
     init?(_ link: USBLink) {
-        guard USBLink.available() == [link] else { return nil }
+        guard USBLink.available().contains(link) else { return nil }
         self.init(checked: link, port: 41874)
     }
 
@@ -28,17 +28,20 @@ struct CableRoute {
         #if LAB_TESTING
         if nic.type == .loopback { return link.name == "lo0" && link.address == "127.0.0.1" }
         #endif
-        return USBLink.available() == [link]
+        return USBLink.available().contains(link)
     }
     func destination(for remote: IPv4Address) -> IPv4Address? {
         guard remote.interface?.index == nic.index else { return nil }
         #if LAB_TESTING
         if nic.type == .loopback { return remote.rawValue == local.rawValue ? local : nil }
         #endif
-        let bytes = Array(remote.rawValue)
-        guard remote.isLinkLocal, remote.rawValue != local.rawValue,
-              bytes[2] > 0, bytes[2] < 255 else { return nil }
+        guard Self.usableAddress(remote, local: local) else { return nil }
         return remote
+    }
+    static func usableAddress(_ remote: IPv4Address, local: IPv4Address) -> Bool {
+        guard remote.isLinkLocal, remote.rawValue != local.rawValue else { return false }
+        let third = Array(remote.rawValue)[2]
+        return third > 0 && third < 255
     }
     #if LAB_TESTING
     static func loopback(_ port: UInt16) -> CableRoute {
@@ -48,16 +51,18 @@ struct CableRoute {
     #endif
 
     func permits(_ path: NWPath?, peer: IPv4Address?) -> Bool {
-        guard let path, path.status == .satisfied,
+        guard let path, path.status == .satisfied, let peer, destination(for: peer) != nil,
               path.availableInterfaces.contains(where: { $0.index == nic.index && $0.name == nic.name }),
               case .hostPort(.ipv4(let src),_)? = path.localEndpoint,
               case .hostPort(.ipv4(let dst),_)? = path.remoteEndpoint,
-              src.rawValue == local.rawValue, peer == nil || dst.rawValue == peer?.rawValue else { return false }
+              src.rawValue == local.rawValue,
+              src.interface == nil || src.interface?.index == nic.index,
+              dst.interface == nil || dst.interface?.index == nic.index,
+              dst.rawValue == peer.rawValue else { return false }
         #if LAB_TESTING
         if nic.type == .loopback { return src.rawValue == IPv4Address.loopback.rawValue && dst.rawValue == src.rawValue }
         #endif
-        return dst.rawValue.prefix(2) == Data([169,254]) && dst.rawValue != src.rawValue &&
-            !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.cellular) &&
+        return !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.cellular) &&
             !path.usesInterfaceType(.loopback)
     }
 
@@ -92,7 +97,8 @@ enum SessionUpdate {
     case listening, pairing, prompt, active, display(Frame), closed(String)
 }
 
-// All state transitions occur on the main queue. The UI owns exactly one session.
+// Each cable has its own discovery, listener, deadlines and input gate.
+// All state transitions occur on the main queue.
 final class Session {
     let route: CableRoute
     let role: Role
@@ -110,6 +116,7 @@ final class Session {
     private(set) var userStopped = false
     private var reconnecting = false
     private var pendingPeer: RememberedPeer?
+    private var reconnectPeer: RememberedPeer?
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     var update: (SessionUpdate) -> Void = { _ in }
     var desktopSize: CGSize { CGSize(width: CGFloat(gate.width), height: CGFloat(gate.height)) }
@@ -119,6 +126,11 @@ final class Session {
         guard !ended, connected, gate.stage == .live else { return nil }
         return pendingPeer
     }
+    // Never trust a discovery match until TLS authenticates it on this path.
+    var authenticatedPeer: RememberedPeer? {
+        guard !ended, connected else { return nil }
+        return reconnectPeer
+    }
     init(route: CableRoute, role: Role, mode: Mode = .window) {
         self.route = route
         self.role = role
@@ -126,21 +138,40 @@ final class Session {
     }
     func start(_ invite: Invitation) {
         let ephemeral = PairingKey()
-        begin(publicKey: ephemeral.publicKey, reconnecting: false) { [role] key in
+        begin(publicKey: ephemeral.publicKey) { [role] key, _ in
             try ephemeral.sessionKey(peer: key, invitation: invite, role: role)
         }
     }
 
     func reconnect(_ peer: RememberedPeer) {
+        reconnect([peer], legacy: false)
+    }
+
+    #if LAB_TESTING
+    var testWithholdHeartbeat = false
+    func expireForTesting() { deadline = 0 }
+
+    func reconnectLegacy(_ peer: RememberedPeer) {
+        reconnect([peer], legacy: true)
+    }
+    #endif
+
+    func reconnect(_ candidates: [RememberedPeer]) {
+        reconnect(candidates.filter { $0.role == role }, legacy: false)
+    }
+
+    private func reconnect(_ candidates: [RememberedPeer], legacy: Bool) {
         guard !ended, timer == nil else { return }
-        guard gate.mode == .desktop, peer.role == role, peer.secret.count == 32 else {
+        guard gate.mode == .desktop, (1...RememberedPeer.limit).contains(candidates.count),
+              candidates.allSatisfy({ $0.role == role && $0.secret.count == 32 }) else {
             return stop("已保存的设备与当前角色或模式不匹配，请重新配对")
         }
         // TLS authenticates a fresh X25519 exchange bound to the enrolled
         // secret and both public keys in A/B order. Never reuse a TLS PSK.
         let local = Curve25519.KeyAgreement.PrivateKey()
         let publicKey = local.publicKey.rawRepresentation
-        begin(publicKey: publicKey, reconnecting: true) { [role] key in
+        begin(publicKey: publicKey, peers: candidates, legacy: legacy) { [role] key, selected in
+            guard let peer = selected else { throw PeerStoreError.invalidRecord }
             let remote = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: key)
             let shared = try local.sharedSecretFromKeyAgreement(with: remote)
             let ordered = role == .sender ? publicKey + key : key + publicKey
@@ -150,23 +181,27 @@ final class Session {
         }
     }
 
-    private func begin(publicKey: Data, reconnecting: Bool, sessionKey: @escaping (Data) throws -> Data) {
+    private func begin(publicKey: Data, peers: [RememberedPeer] = [], legacy: Bool = false,
+                       sessionKey: @escaping (Data, RememberedPeer?) throws -> Data) {
         guard !ended, timer == nil else { return }
         guard route.current else { return stop("USB 接口不可用") }
+        let reconnecting = !peers.isEmpty
         self.reconnecting = reconnecting
         let timer = DispatchSource.makeTimerSource(queue:.main)
         self.timer = timer
         timer.schedule(deadline:.now() + 1, repeating:1)
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
-        let probe = Discovery(route: route, role: role, publicKey: publicKey, reconnecting: reconnecting)
+        let probe = Discovery(route: route, role: role, publicKey: publicKey,
+                              reconnecting: reconnecting, candidates: legacy ? [] : peers)
         discovery = probe
         deadline = now + (role == .receiver ? 180 : 15)
         probe.start(found: { [weak self] address, key in
             guard let self, !self.ended, self.peer == nil else { return }
+            let selected = legacy ? peers.first : self.discovery?.matchedPeer
             guard self.now <= self.deadline, self.route.current,
                   let dst = self.route.destination(for: address), key != publicKey,
-                  let psk = try? sessionKey(key)
+                  let psk = try? sessionKey(key, selected)
             else { return self.stop(reconnecting ? "USB 重连请求无效或已过期" : "USB 配对请求无效或已过期，请重新生成配对码") }
             if !reconnecting && self.gate.mode == .desktop {
                 let secret = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: psk),
@@ -174,10 +209,11 @@ final class Session {
                     info: Data("remembered peer".utf8), outputByteCount: 32)
                 self.pendingPeer = RememberedPeer(role: self.role, secret: secret.withUnsafeBytes { Data($0) })
             }
+            self.reconnectPeer = selected
             self.peer = dst
             self.connect(dst, using: self.route.parameters(psk, role: self.role))
-        }, failed: { [weak self] reason in self?.stop(reason) })
-        if !ended && role == .receiver { update(.listening) }
+        }, failed: { [weak self] reason in self?.stop(reason) },
+           listening: { [weak self] in self?.update(.listening) })
     }
 
     private func connect(_ dst: IPv4Address, using p: NWParameters) {
@@ -202,8 +238,13 @@ final class Session {
                 default: break
                 }
             }
-            l.newConnectionHandler = { [weak self] c in
-                guard let self, !self.ended, self.connection == nil else { c.cancel(); return }
+            l.newConnectionHandler = { [weak self, weak l] c in
+                // A different endpoint must not consume the pending listener.
+                guard let self, let l, self.listener === l, !self.ended, self.connection == nil,
+                      case .hostPort(.ipv4(let incoming), _) = c.endpoint,
+                      incoming.rawValue == dst.rawValue,
+                      incoming.interface == nil || incoming.interface?.index == self.route.nic.index,
+                      !self.expired() else { c.cancel(); return }
                 self.discovery?.stop()
                 self.discovery = nil
                 self.listener?.cancel()
@@ -217,7 +258,7 @@ final class Session {
         connection = c
         deadline = now + 20
         c.stateUpdateHandler = { [weak self,weak c] state in
-            guard let self, let c, !self.ended else { return }
+            guard let self, let c, self.connection === c, !self.ended else { return }
             if c.currentPath?.unsatisfiedReason == .localNetworkDenied {
                 return self.stop("请在系统设置的「隐私与安全性 → 本地网络」中允许 TwinDesk，再重新配对")
             }
@@ -225,6 +266,7 @@ final class Session {
             case .ready:
                 guard self.route.current, self.route.permits(c.currentPath, peer:self.peer)
                 else { return self.stop("接口或地址不匹配，已停止") }
+                guard !self.connected, !self.expired() else { return }
                 self.connected = true
                 if self.role == .sender {
                     self.write(self.gate.mode == .desktop ? .requestDesktop : .request)
@@ -268,7 +310,7 @@ final class Session {
         }
     }
     private func write(_ f: Frame) {
-        guard !ended, let connection else { return }
+        guard !ended, let connection, !expired() else { return }
         guard pending < 80, gate.accept(f,from:role) else {
             return stop("发送队列已满或会话状态异常，已断开")
         }
@@ -282,7 +324,7 @@ final class Session {
     private func read() {
         guard !ended, let connection else { return }
         connection.receive(minimumIncompleteLength:Frame.size,maximumLength:Frame.size) { [weak self] data,_,eof,error in
-            guard let self, !self.ended else { return }
+            guard let self, !self.ended, !self.expired() else { return }
             guard error == nil, !eof, let data else { return self.stop("对端已断开") }
             self.incoming += 1
             let budget = self.gate.mode == .desktop ? 1200 : 300
@@ -301,17 +343,30 @@ final class Session {
             self.read()
         }
     }
+    // The main queue may have been asleep past a deadline. Do not let an
+    // already queued heartbeat, approval or input revive an expired session
+    // before its timer handler gets a turn.
+    private func expired() -> Bool {
+        guard now > deadline else { return false }
+        if peer == nil && role == .sender {
+            stop("未发现 B 端，请核对版本、USB 连接和两端的本地网络权限")
+        } else {
+            stop(gate.stage == .live ? "对端无响应，已断开" : "配对超时，请重新开始")
+        }
+        return true
+    }
     private func tick() {
         guard !ended else { return }
         guard route.current else { return stop("USB 接口已断开或改变") }
-        if now > deadline, peer == nil, role == .sender {
-            return stop("未发现 B 端，请核对版本、USB 连接和两端的本地网络权限")
-        }
-        if now > deadline { return stop(gate.stage == .live ? "对端无响应，已断开" : "配对超时，请重新开始") }
+        guard !expired() else { return }
         incoming = 0
+        #if LAB_TESTING
+        if testWithholdHeartbeat { return }
+        #endif
         if gate.stage == .live { write(.heartbeat) }
     }
     func disconnect() {
+        guard !ended else { return }
         userStopped = true
         stop("已断开桌面控制")
     }
@@ -319,6 +374,7 @@ final class Session {
         guard !ended else { return }
         ended = true
         pendingPeer = nil
+        reconnectPeer = nil
         discovery?.stop(); discovery = nil
         timer?.cancel(); timer = nil
         listener?.cancel(); listener = nil

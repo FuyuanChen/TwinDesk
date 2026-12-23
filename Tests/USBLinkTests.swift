@@ -1,4 +1,5 @@
 import Darwin
+import IOKit.network
 
 @main
 struct USBLinkTests {
@@ -43,6 +44,14 @@ struct USBLinkTests {
             precondition(pick(source) == nil)
         }
         print("PASS: synthetic USB NCM device and host filters")
+        let valid = Int(kIONetworkLinkValid), active = Int(kIONetworkLinkActive)
+        for required in [false, true] {
+            precondition(USBLink.mediaReady(valid | active, requireKnown: required))
+            precondition(!USBLink.mediaReady(valid, requireKnown: required))
+            precondition(USBLink.mediaReady(nil, requireKnown: required) == !required)
+            precondition(USBLink.mediaReady(0, requireKnown: required) == !required)
+        }
+        print("PASS: stale IPv4 on an inactive USB driver cannot remain a route")
 
         var scan = USBLink.Scan()
         precondition(scan.hint.contains("数据线"))
@@ -52,6 +61,12 @@ struct USBLinkTests {
         precondition(scan.hint.contains("重新配对"))
         scan.links.append(pick(host, name: "en15", index: 51)!)
         precondition(scan.hint.contains("多个"))
+        precondition(scan.usable == scan.links)
+        let other = scan.links[1]
+        scan.links.append(pick(device, ip: 0xa9fe1235)!)
+        precondition(scan.usable == [other])
+        scan.links.remove(at: 1)
+        precondition(scan.usable.isEmpty)
         for link in scan.links {
             precondition(!scan.hint.contains(link.address) && !scan.hint.contains(link.name))
         }

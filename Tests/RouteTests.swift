@@ -8,12 +8,23 @@ struct RouteTests {
         let fake = USBLink(name:"lo0", index:if_nametoindex("lo0"), address:"127.0.0.1")
         precondition(CableRoute(fake) == nil)
         print("PASS: release route rejects loopback and synthetic adapters")
+        let own = IPv4Address("169.254.33.44")!
+        for ip in ["169.254.1.0", "169.254.199.7", "169.254.254.255"] {
+            precondition(CableRoute.usableAddress(IPv4Address(ip)!, local: own))
+        }
+        for ip in ["0.0.0.0", "127.0.0.1", "10.0.0.1", "169.254.33.44", "169.254.0.255",
+                   "169.254.255.0", "169.253.1.1", "169.255.1.1", "224.0.0.1", "255.255.255.255"] {
+            precondition(!CableRoute.usableAddress(IPv4Address(ip)!, local: own))
+        }
+        print("PASS: independent link-local address range, self and reserved block checks")
         let local = USBLink.available()
-        guard local.count == 1 else {
-            print("SKIP: parameter check requires exactly one recognized link")
+        guard !local.isEmpty else {
+            print("SKIP: parameter check requires a recognized link")
             return
         }
-        let link = local[0]
+        for link in local { check(link) }
+    }
+    static func check(_ link: USBLink) {
         guard let route = CableRoute(link), route.current else { fatalError("Scoped adapter unavailable") }
         precondition(route.destination(for:route.local) == nil)
         let example = link.address == "169.254.24.28" ? "169.254.27.33" : "169.254.24.28"
