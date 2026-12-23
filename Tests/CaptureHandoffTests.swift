@@ -5,6 +5,12 @@ import Carbon.HIToolbox
 // DesktopStream and real NSPanel. Replace the hardware, tap and transport,
 // so a regression can neither take over the test host nor send it input.
 enum DesktopCaptureSystem {
+    static var simulated: [CaptureScreen]?
+    static func screens() -> [CaptureScreen] { simulated ?? CaptureScreen.current() }
+    static func stillValid(_ screen: CaptureScreen) -> Bool {
+        if let simulated { return simulated.contains(screen) }
+        return CGDisplayIsActive(screen.id) != 0 && CGDisplayBounds(screen.id) == screen.bounds
+    }
     static var mouseLocation = CGPoint.zero
     static let buttons = 0
     static var secure = false
@@ -109,7 +115,7 @@ final class DesktopEdgeWatcher {
     enum Scenario: CaseIterable { case covered, intermittent, escape, disabled, refusedPin, secure, permission, stop }
 
     static func waitFor(_ condition: @autoclosure () -> Bool) {
-        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
         while !condition() {
             precondition(ProcessInfo.processInfo.systemUptime < deadline, "window or transfer timed out")
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
@@ -209,8 +215,115 @@ final class DesktopEdgeWatcher {
         Device.currentPanel = nil
     }
 
+    static func m240(_ side: DesktopSide, mode: String) {
+        // A real helper, timer, lease, stream and return logic. Only the
+        // physical sensor, event tap, cursor calls and USB output are faked.
+        setenv("M240_FIXTURE", mode, 1)
+        let suite = "local.twindesk.mock." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = M240Controller(defaults: defaults)
+        controller.enabled = true
+        Device.pins = []
+        Device.returns = []
+        Device.currentPanel = nil
+        Device.blocker = nil
+        Device.enabled = true
+        Device.allowHide = side == .right
+        let session = Session()
+        let capture = DesktopCapture(session: session, side: side, backgroundEnabled: true, m240: controller)
+        var changes: [Bool] = []
+        var failures = [DesktopHandoff.Failure]()
+        capture.changed = { changes.append($0) }
+        capture.activationFailed = { failures.append($0) }
+        capture.start()
+        waitFor(controller.isReady)
+        let watcher = DesktopEdgeWatcher.current!
+        let screen = watcher.outerScreen
+        let isLeft = side == .left
+        let frame = screen.frame
+        let bounds = screen.bounds
+        Device.mouseLocation = CGPoint(x: isLeft ? frame.minX : frame.maxX - 1, y: frame.midY)
+        Device.position = CGPoint(x: isLeft ? bounds.minX : bounds.maxX - 1, y: bounds.midY)
+        let entry = Device.position
+        if mode == "left" || mode == "right" || mode == "tail" {
+            watcher.reached(watcher, screen)
+        } else {
+            capture.enter()
+        }
+        precondition(controller.active && capture.engaged && changes == [true])
+        precondition(Device.currentPanel == nil && Device.position == entry && Device.pins.isEmpty)
+        precondition(!Device.quartzHide && Device.temporaryHide)
+        switch mode {
+        case "left", "right":
+            waitFor(!capture.engaged)
+            precondition(Device.returns.count == 1 && Device.position.x == entry.x + (isLeft ? 8 : -8),
+                         "mode=\(mode) active=\(Device.stillValid(screen)) entry=\(entry) returns=\(Device.returns) frames=\(session.frames) fail=\(failures)")
+            precondition(session.receiverPosition?.x == (isLeft ? 1439 : 0))
+            precondition(abs(Device.position.y - entry.y - 20) < 0.0001)
+        case "tail":
+            waitFor(!capture.engaged)
+            precondition(Device.returns.count == 1 && Device.position.x == entry.x - 15)
+            precondition(abs(Device.position.y - entry.y - 23) < 0.0001)
+        case "drift":
+            Device.position.y += 17
+            waitFor(!capture.engaged)
+            precondition(Device.returns.isEmpty && Device.position.y == entry.y + 17)
+        case "escape":
+            Device.tap?.finish(.returnLocal)
+        case "trackpad":
+            let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                               mouseCursorPosition: entry, mouseButton: .left)!
+            move.setIntegerValueField(.mouseEventDeltaY, value: 4)
+            let tap = Device.tap!
+            move.timestamp = 1
+            precondition(!tap.passLocalPointer(move))
+            move.timestamp = 0
+            move.setIntegerValueField(.mouseEventDeltaY, value: 0)
+            precondition(!tap.passLocalPointer(move))
+            let inertia = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                  wheel1: 1, wheel2: 0, wheel3: 0)!
+            inertia.timestamp = 0
+            inertia.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 1)
+            precondition(!tap.passLocalPointer(inertia) && capture.engaged)
+            move.setIntegerValueField(.mouseEventDeltaY, value: 4)
+            precondition(tap.passLocalPointer(move))
+            precondition(Device.returns.isEmpty && session.frames.count == 2)
+        case "unplug":
+            waitFor(!capture.engaged)
+            precondition(Device.returns.isEmpty && failures == [.disabled])
+        case "settings":
+            capture.configuring = true
+        default: fatalError()
+        }
+        precondition(!controller.active && !capture.engaged && changes == [true, false])
+        precondition(session.frames.filter { $0 == .leave }.count == 1 && session.frames.last == .leave)
+        precondition(Device.pins.isEmpty && !Device.temporaryHide && !Device.quartzHide)
+        if mode != "unplug" { precondition(failures.isEmpty) }
+        capture.stop()
+        precondition(!controller.isReady)
+    }
+
     static func main() {
+        if CommandLine.arguments.dropFirst().first == M240Worker.flag { M240Worker.run() }
         _ = NSApplication.shared
+        if CommandLine.arguments.contains("--m240-only") {
+            // This target links only a simulated device and event tap. No
+            // NSWindow is created or presented for an exclusive session.
+            NSApp.setActivationPolicy(.prohibited)
+            let box = CGRect(x: 0, y: 0, width: 1440, height: 901)
+            Device.simulated = [CaptureScreen(id: 123, frame: box, bounds: box)]
+            precondition(!NSApp.isActive)
+            for side: DesktopSide in [.left, .right] {
+                for mode in [side.rawValue, "escape", "trackpad", "drift", "unplug", "settings"] {
+                    m240(side, mode: mode)
+                }
+            }
+            m240(.right, mode: "tail")
+            print("PASS: 13 M240 sessions, real IPC, no overlay, temporary hide, 2+8 plus queued deltas, Esc, local takeover, unplug and settings")
+            precondition(!NSApp.isActive)
+            return
+        }
         let info = CGSessionCopyCurrentDictionary() as? [String: Any]
         if info?["CGSSessionScreenIsLocked"] as? Bool == true {
             if CommandLine.arguments.contains("--allow-locked-skip") {

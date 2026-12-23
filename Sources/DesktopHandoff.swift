@@ -28,11 +28,11 @@ final class DesktopPointerLock {
         self.schedule = schedule
     }
 
-    func acquire(detach: Bool = true) {
+    func acquire(detach: Bool = true, hide: Bool = true) {
         guard !active, !hidden, !detached else { return }
         generation &+= 1
         active = true
-        hidden = setHidden(true)
+        hidden = hide && setHidden(true)
         // The system supports disassociation in a foreground application.
         detached = detach && associate(false)
     }
@@ -168,6 +168,8 @@ final class DesktopCursorAnchor {
         return warp(point)
     }
 
+    var stationary: Bool { read().map(aligned) ?? false }
+
     func check() -> Bool {
         guard let current = read() else { return false }
         let pin = needsFinalPin
@@ -253,16 +255,42 @@ final class DesktopHandoff {
     private var cursor: DesktopCursorAnchor?
     var deliver: (NSEvent) -> Void = { _ in }
     var finish: (Route) -> Void = { _ in }
+    // When the selected device is seized its reports arrive on a separate
+    // channel. Another system pointer is a local escape, never a second source.
+    private var localPointer: (() -> Void)?
+    private var exclusiveSince: UInt64 = 0
+    func isolatePointer(_ escape: @escaping () -> Void) {
+        localPointer = escape
+        exclusiveSince = UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+    }
 
     init(cursor: DesktopCursorAnchor) { self.cursor = cursor }
 
     // Also called by the control timer for cursor updates that arrive
     // after the tap callback, including the final movement in a burst.
-    func checkCursor() -> Bool { cursor?.check() == true }
+    func checkCursor() -> Bool {
+        localPointer == nil ? cursor?.check() == true : cursor?.stationary == true
+    }
     var entryPoint: CGPoint? { cursor?.point }
+
+    // Return true only when this event should go to a local application.
+    // Do not let a pending move or trackpad scroll inertia undo a new crossing.
+    func passLocalPointer(_ event: CGEvent) -> Bool {
+        guard let localPointer else { return false }
+        if event.timestamp != 0 && event.timestamp < exclusiveSince { return false }
+        if event.type == .mouseMoved && event.getIntegerValueField(.mouseEventDeltaX) == 0 &&
+            event.getIntegerValueField(.mouseEventDeltaY) == 0 { return false }
+        if event.type == .scrollWheel && event.getIntegerValueField(.scrollWheelEventMomentumPhase) != 0 { return false }
+        localPointer()
+        return true
+    }
 
     func forward(_ input: NSEvent) {
         guard cursor != nil else { return }
+        if localPointer != nil, input.type != .keyDown && input.type != .keyUp && input.type != .flagsChanged {
+            if let event = input.cgEvent { _ = passLocalPointer(event) }
+            return
+        }
         // Consume the original relative deltas even for coalesced frames.
         // Delivery may synchronously return to A or disconnect and clear
         // cursor. Never undo the return warp in that case.
@@ -331,6 +359,9 @@ final class DesktopHandoff {
         let route = Self.route(type, code: code, flags: event.flags, secure: secure)
         switch route {
         case .forward:
+            if localPointer != nil, type != .keyDown && type != .keyUp && type != .flagsChanged {
+                return passLocalPointer(event) ? Unmanaged.passUnretained(event) : nil
+            }
             guard let input = NSEvent(cgEvent: event) else { finish(.unavailable(.filter)); return nil }
             forward(input)
             return nil
@@ -344,6 +375,7 @@ final class DesktopHandoff {
     }
 
     func stop() {
+        localPointer = nil
         cursor = nil
         guard let tap = port else { return }
         port = nil

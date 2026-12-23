@@ -121,10 +121,11 @@ extension NSEvent.ModifierFlags {
     }
 }
 
-// The active capture window supplies relative deltas. Retain fractional motion
-// and combine consecutive moves, flushing before clicks and keyboard events.
+// AppKit and the exclusive mouse share the same receiver coordinates and
+// event order. Keep fractional motion and flush before clicks and keys.
 struct DesktopStream {
     static let moveInterval: TimeInterval = 0.004
+    private static let wheelStep: CGFloat = 12
     private let size: CGSize
     private let side: DesktopSide
     private let doubleClickInterval: TimeInterval
@@ -136,7 +137,8 @@ struct DesktopStream {
     private var approach: (start: CGFloat, time: TimeInterval)?
     private(set) var returnOverflow: CGFloat?
     private var remainingY: CGFloat = 0
-    private var buttons = Set<UInt8>()
+    private var buttons = [UInt8: UInt8]() // held button -> click count
+    private var lastM240Time: TimeInterval?
     private var click: (id: UInt8, x: CGFloat, y: CGFloat, time: TimeInterval, count: UInt8)?
     private var keyDownModifiers = [UInt16: UInt8]()
     private var modifiers: UInt8 = 0
@@ -186,28 +188,34 @@ struct DesktopStream {
     }
 
     mutating func move(dx: CGFloat, dy: CGFloat, now: TimeInterval) -> [Frame] {
+        move(dx: dx, dy: dy, now: now, reportButtons: nil)
+    }
+
+    private mutating func move(dx: CGFloat, dy: CGFloat, now: TimeInterval, reportButtons: UInt8?) -> [Frame] {
         guard !closed, dx.isFinite, dy.isFinite else { return [] }
         guard dx != 0 || dy != 0 else { return [] }
-        // The first delta may arrive long after focus changed. Never let a
-        // single stale sample take us straight back to A.
+        // AppKit can deliver stale motion after focus changes. Exclusive
+        // reports are fresh, including a reversal just after entering B.
+        // A press or release in this report still belongs to B.
+        let free = buttons.isEmpty && (reportButtons ?? 0) == 0
         let initial = firstMotion
         firstMotion = false
         let distance = side == .left ? size.width - 1 - x : x
         let towardA = side == .left ? dx : -dx
         let nextX = x + dx
         let beyondReturnEdge = towardA - distance
-        if initial && buttons.isEmpty && beyondReturnEdge > 12 { return [] }
+        if reportButtons == nil && initial && free && beyondReturnEdge > 12 { return [] }
         x = min(size.width - 1, max(0, nextX))
         if (side == .left ? size.width - 1 - x : x) >= 28 { movedIntoB = true }
-        let canReturn = buttons.isEmpty && (movedIntoB || now - entryTime >= 0.060)
+        let canReturn = free && (reportButtons != nil || movedIntoB || now - entryTime >= 0.060)
         // Only an exact touch is ambiguous. Once motion actually crosses
         // the seam it belongs to A, even after a pause, click or reversal.
         var reached = beyondReturnEdge > 0
-        if towardA > 0 && buttons.isEmpty && distance > 0 {
+        if towardA > 0 && free && distance > 0 {
             let prior = approach.flatMap { now >= $0.time && now - $0.time <= 0.050 ? $0.start : nil }
             approach = (prior ?? distance, now)
             if beyondReturnEdge == 0 && (distance >= 24 || (prior ?? 0) >= 6) { reached = true }
-        } else if towardA < 0 || !buttons.isEmpty || distance <= 0 {
+        } else if towardA < 0 || !free || distance <= 0 {
             approach = nil
         }
         if canReturn && reached && towardA > 0 {
@@ -223,6 +231,71 @@ struct DesktopStream {
         y = min(size.height - 1, max(0, y + dy))
         pending = position
         return now >= lastSent + Self.moveInterval ? flush(now: now) : []
+    }
+
+    // One complete report, with X and Y from the same sample. The caller
+    // chooses the wheel direction (negating the signed byte can yield +128).
+    mutating func handleM240(dx: Int, dy: Int, buttons: UInt8, wheel: Int, now: TimeInterval) -> [Frame] {
+        guard !closed, buttons <= 7, (-2048...2047).contains(dx), (-2048...2047).contains(dy),
+              (-128...128).contains(wheel), now.isFinite, now >= (lastM240Time ?? entryTime) else { return [] }
+        lastM240Time = now
+        var frames = move(dx: CGFloat(dx), dy: CGFloat(dy), now: now, reportButtons: buttons)
+        var changed = buttons
+        for id in self.buttons.keys { changed ^= 1 << id }
+        guard changed != 0 || wheel != 0 else { return frames }
+
+        // A drag ends at the new position. Release old buttons before any
+        // new presses, even when both transitions share a report.
+        if closed {
+            // A wheel tick on the crossing sample is B's last event. Send
+            // the edge here so leave() doesn't send it again after scrolling.
+            frames = []
+            if let edgeFrame { frames.append(edgeFrame); last = edgeFrame }
+        } else {
+            frames += flush(now: now)
+            for down in [false, true] {
+                for id: UInt8 in 0...2 where changed & (1 << id) != 0 && (buttons & (1 << id) != 0) == down {
+                    button(id, down: down, flags: nil, now: now, into: &frames)
+                }
+            }
+        }
+        if wheel != 0 { scroll(dx: 0, dy: CGFloat(wheel) * Self.wheelStep, into: &frames) }
+        if closed { frames.append(.leave) }
+        return frames
+    }
+
+    private mutating func button(_ id: UInt8, down: Bool, flags: UInt8?, now: TimeInterval, into frames: inout [Frame]) {
+        guard down == (buttons[id] == nil) else { return }
+        // Only AppKit mouse events carry modifier snapshots. A HID report
+        // leaves the latest keyboard modifiers in effect.
+        if let flags { syncModifiers(flags, into: &frames) }
+        approach = nil
+        // A's pointer is stationary. Compare B's coordinates for clicks.
+        var count: UInt8 = 1
+        if down {
+            if let click, click.id == id, now - click.time <= doubleClickInterval,
+               abs(x - click.x) <= 4, abs(y - click.y) <= 4 {
+                count = min(3, click.count + 1)
+            }
+            click = (id, x, y, now, count)
+            buttons[id] = count
+        } else {
+            let heldCount = buttons.removeValue(forKey: id) ?? 1
+            count = flags == nil || click?.id == id ? heldCount : 1
+        }
+        frames.append(.desktop(.button(id, down, count)))
+    }
+
+    private mutating func scroll(dx: CGFloat, dy: CGFloat, into frames: inout [Frame]) {
+        scrollX += dx
+        scrollY += dy
+        func pixels(_ amount: inout CGFloat) -> Int16 {
+            let n = Int16(min(32767, max(-32768, amount.rounded())))
+            amount -= CGFloat(n)
+            return n
+        }
+        let v = pixels(&scrollY), h = pixels(&scrollX)
+        if v != 0 || h != 0 { frames.append(.desktop(.scroll(v, h))) }
     }
 
     mutating func handle(_ e: NSEvent, now: TimeInterval, capsLock: Bool? = nil) -> [Frame] {
@@ -251,35 +324,11 @@ struct DesktopStream {
             guard (0...2).contains(e.buttonNumber) else { break }
             let id = UInt8(e.buttonNumber)
             let down = [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(e.type)
-            guard down ? buttons.insert(id).inserted : buttons.remove(id) != nil else { break }
-            // Mouse events can be the first indication of a missed modifier
-            // transition. Flush older moves before changing their flags.
-            syncModifiers(flags, into: &frames)
-            approach = nil
-            // A's pointer is stationary. Compare B's coordinates so a quick
-            // click in a different target does not become a double click.
-            var count: UInt8 = 1
-            if let click, click.id == id {
-                if !down { count = click.count }
-                else if now - click.time <= doubleClickInterval,
-                        abs(x - click.x) <= 4, abs(y - click.y) <= 4 {
-                    count = min(3, click.count + 1)
-                }
-            }
-            if down { click = (id, x, y, now, count) }
-            frames.append(.desktop(.button(id, down, count)))
+            button(id, down: down, flags: flags, now: now, into: &frames)
         case .scrollWheel:
             syncModifiers(flags, into: &frames)
-            let scale: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
-            scrollX += e.scrollingDeltaX * scale
-            scrollY += e.scrollingDeltaY * scale
-            func pixels(_ amount: inout CGFloat) -> Int16 {
-                let n = Int16(min(32767, max(-32768, amount.rounded())))
-                amount -= CGFloat(n)
-                return n
-            }
-            let v = pixels(&scrollY), h = pixels(&scrollX)
-            if v != 0 || h != 0 { frames.append(.desktop(.scroll(v, h))) }
+            let scale: CGFloat = e.hasPreciseScrollingDeltas ? 1 : Self.wheelStep
+            scroll(dx: e.scrollingDeltaX * scale, dy: e.scrollingDeltaY * scale, into: &frames)
         case .flagsChanged:
             syncModifiers(flags, into: &frames)
         case .keyDown, .keyUp:

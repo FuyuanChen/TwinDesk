@@ -21,6 +21,11 @@ struct DesktopInputTests {
         returnDisplacement(.left)
         keyboard()
         pointerModifiers()
+        m240Crossings(.left)
+        m240Crossings(.right)
+        m240ButtonsAndWheel()
+        m240InputBounds()
+        m240Coalescing()
         print("PASS: desktop protocol, edge switching, input ordering, shortcuts and return")
     }
 
@@ -448,6 +453,140 @@ struct DesktopInputTests {
             precondition(!s.closed, "A click or drag must cancel the previous approach")
         }
         print("PASS: \(side), immediate B-to-A return, same-event height and interrupted approaches")
+    }
+
+    static func m240Crossings(_ side: DesktopSide) {
+        let towardA = side == .left ? 1 : -1
+        let edgeB: UInt16 = side == .left ? 1439 : 0
+        let screen = CaptureScreen(id: 2, frame: CGRect(x: -1920, y: 100, width: 1920, height: 1081),
+                                   bounds: CGRect(x: -1920, y: -280, width: 1920, height: 1081))
+        let edgeA: CGFloat = side == .left ? -1920 : -1
+        func start() -> DesktopStream {
+            var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side)
+            _ = s.begin([])
+            return s
+        }
+
+        // No stale AppKit sample can appear in a fresh exclusive report.
+        // Even a first, immediate return must preserve the full overshoot.
+        for depth in [0, 1, 7, 8, 40] {
+            var s = start()
+            _ = s.handleM240(dx: -towardA * depth, dy: 0, buttons: 0, wheel: 0, now: 0.001)
+            precondition(s.handleM240(dx: towardA * (20 + depth + 17), dy: 0, buttons: 0, wheel: 0,
+                                      now: 0.002) == [.leave])
+            precondition(s.closed && s.returnOverflow == 17 && s.edgeFrame == .desktop(.move(edgeB, 450)))
+            precondition(s.returnPoint(on: screen) == CGPoint(x: edgeA + CGFloat(towardA * 17), y: 260))
+            precondition(s.handleM240(dx: 3, dy: 4, buttons: 1, wheel: 1, now: 1).isEmpty)
+            precondition(s.flush(now: 2).isEmpty && !s.movePending)
+        }
+        // X and Y must be split at the same instant, even during coalescing.
+        for dy in [-50, 50] {
+            var s = start()
+            _ = s.handleM240(dx: towardA * 11, dy: 0, buttons: 0, wheel: 0, now: 0.001)
+            _ = s.handleM240(dx: towardA * 7, dy: 0, buttons: 0, wheel: 0, now: 0.002)
+            precondition(s.movePending)
+            precondition(s.handleM240(dx: towardA * 10, dy: dy, buttons: 0, wheel: 0, now: 0.003) == [.leave])
+            precondition(s.returnOverflow == 8 && s.edgeFrame == .desktop(.move(edgeB, UInt16(450 + dy / 5))))
+            let landing = s.returnPoint(on: screen)
+            precondition(landing.x == edgeA + CGFloat(towardA * 8))
+            precondition(abs(landing.y - CGFloat(dy > 0 ? 312 : 208)) < 1e-6)
+        }
+        var s = start()
+        precondition(s.handleM240(dx: towardA * 30, dy: 3, buttons: 0, wheel: 1, now: 0.01) == [
+            .desktop(.move(edgeB, 452)), .desktop(.scroll(12, 0)), .leave])
+        precondition(s.edgeFrame == nil && s.returnOverflow == 10)
+
+        // Press, drag and release all remain on B, including motion in
+        // those reports. Only subsequent button-free motion can return.
+        s = start()
+        precondition(s.handleM240(dx: towardA * 60, dy: 1, buttons: 1, wheel: 0, now: 0.01) == [
+            .desktop(.move(edgeB, 451)), .desktop(.button(0, true, 1))])
+        precondition(s.handleM240(dx: towardA, dy: 1, buttons: 1, wheel: 0, now: 0.011).isEmpty)
+        precondition(s.handleM240(dx: towardA, dy: 2, buttons: 0, wheel: 0, now: 0.012) == [
+            .desktop(.move(edgeB, 454)), .desktop(.button(0, false, 1))])
+        precondition(!s.closed && !s.movePending && s.returnOverflow == nil)
+        precondition(s.handleM240(dx: towardA * 8, dy: 0, buttons: 0, wheel: 0, now: 0.013) == [.leave])
+        precondition(s.edgeFrame == nil && s.returnOverflow == 8)
+        print("PASS: M240 \(side) shallow and diagonal returns, seam wheel and drag release")
+    }
+
+    static func m240ButtonsAndWheel() {
+        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, doubleClickInterval: 0.2)
+        precondition(s.begin(.command) == [.desktop(.move(20, 450)), .desktop(.modifiers(8))])
+        func send(_ mask: UInt8, _ time: Double, dx: Int = 0, wheel: Int = 0) -> [Frame] {
+            s.handleM240(dx: dx, dy: 0, buttons: mask, wheel: wheel, now: time)
+        }
+
+        // HID reports have no keyboard snapshots. A pending move belongs
+        // to the old modifier state, and a click follows its own movement.
+        precondition(send(0, 1, dx: 1) == [.desktop(.move(21, 450))])
+        precondition(send(0, 1.001, dx: 3).isEmpty)
+        let flags = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: [.control, .shift],
+            timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: 59)!
+        precondition(s.handle(flags, now: 1.002) == [.desktop(.move(24, 450)), .desktop(.modifiers(3))])
+        precondition(send(1, 1.003, dx: 5, wheel: 1) == [
+            .desktop(.move(29, 450)), .desktop(.button(0, true, 1)), .desktop(.scroll(12, 0))])
+        precondition(send(1, 1.004).isEmpty)
+        precondition(send(0, 1.005) == [.desktop(.button(0, false, 1))])
+        precondition(send(1, 1.01, dx: 4) == [.desktop(.move(33, 450)), .desktop(.button(0, true, 2))])
+        precondition(send(3, 1.02) == [.desktop(.button(1, true, 1))])
+        precondition(send(4, 1.03, wheel: -2) == [
+            .desktop(.button(0, false, 2)), .desktop(.button(1, false, 1)),
+            .desktop(.button(2, true, 1)), .desktop(.scroll(-24, 0))])
+        precondition(send(0, 1.04) == [.desktop(.button(2, false, 1))])
+        precondition(send(0, 1.05).isEmpty)
+        for (time, dx, count): (Double, Int, UInt8) in [(1.06, 5, 1), (1.3, 0, 1), (1.4, 0, 2),
+                                                       (1.5, 0, 3), (1.6, 0, 3)] {
+            precondition(send(4, time, dx: dx).last == .desktop(.button(2, true, count)))
+            precondition(send(0, time) == [.desktop(.button(2, false, count))])
+        }
+        precondition(send(0, 2, dx: 1) == [.desktop(.move(39, 450))])
+        precondition(send(0, 2.001, dx: 1).isEmpty)
+        precondition(send(0, 2.002, wheel: -1) == [.desktop(.move(40, 450)), .desktop(.scroll(-12, 0))])
+        precondition(s.handle(flags, now: 2.003).isEmpty)
+        print("PASS: M240 modifiers, click counts, simultaneous button changes and wheel ordering")
+    }
+
+    static func m240InputBounds() {
+        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 5)
+        _ = s.begin([])
+        _ = s.handleM240(dx: 2, dy: 0, buttons: 7, wheel: 0, now: 6)
+        _ = s.handleM240(dx: 2, dy: 0, buttons: 7, wheel: 0, now: 6.001)
+        // Invalid snapshots cannot release a drag or change its pending position.
+        for (dx, dy, mask, wheel, now): (Int, Int, UInt8, Int, Double) in [
+            (.min, .max, 0, 1, 7), (2048, 0, 0, 0, 7), (0, -2049, 0, 0, 7),
+            (1, 1, 8, 1, 7), (1, 1, 0, -129, 7), (1, 1, 0, 129, 7),
+            (1, 1, 0, 1, .nan), (1, 1, 0, 1, .infinity), (1, 1, 0, 1, 5.999)
+        ] {
+            precondition(s.handleM240(dx: dx, dy: dy, buttons: mask, wheel: wheel, now: now).isEmpty)
+            precondition(!s.closed && s.movePending)
+        }
+        precondition(s.handleM240(dx: 0, dy: 0, buttons: 0, wheel: 0, now: 6.002) == [
+            .desktop(.move(24, 450)), .desktop(.button(0, false, 1)),
+            .desktop(.button(1, false, 1)), .desktop(.button(2, false, 1))])
+        precondition(s.handleM240(dx: 2047, dy: -2048, buttons: 0, wheel: 128, now: 7) == [
+            .desktop(.move(1439, 0)), .desktop(.scroll(1536, 0))])
+        precondition(s.handleM240(dx: -2048, dy: 2047, buttons: 1, wheel: -128, now: 8) == [
+            .desktop(.move(0, 900)), .desktop(.button(0, true, 1)), .desktop(.scroll(-1536, 0))])
+        print("PASS: M240 signed limits, invalid reports, stale timestamps and preserved pending drag")
+    }
+
+    static func m240Coalescing() {
+        for rate in [125, 1000] {
+            var hid = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
+            _ = hid.begin([])
+            var baseline = hid
+            for i in 1...rate {
+                let time = Double(i) / Double(rate)
+                let dy = i % 2 == 0 ? -1 : 1
+                let frames = hid.handleM240(dx: 1, dy: dy, buttons: 0, wheel: 0, now: time)
+                precondition(frames == baseline.move(dx: 1, dy: CGFloat(dy), now: time))
+                precondition(hid.movePending == baseline.movePending)
+            }
+            precondition(hid.flush(now: 1.01) == baseline.flush(now: 1.01))
+        }
+        print("PASS: M240 and AppKit movement coalescing agree at 125 and 1000 Hz")
     }
 
     static func keyboard() {

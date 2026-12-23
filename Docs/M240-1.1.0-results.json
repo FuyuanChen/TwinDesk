@@ -1,0 +1,430 @@
+{
+  "schema": 1,
+  "profile": "standard",
+  "seed": 34042026,
+  "minutes": 0,
+  "platform": "Darwin",
+  "os_version": "26.5.1",
+  "machine": "arm64",
+  "started": "2026-12-23T15:56:49+08:00",
+  "results": [
+    {
+      "id": "existing",
+      "title": "基础与本机回环",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 123.034,
+      "exit_code": 0,
+      "checks": [
+        "private packet validation and relative edge direction, stale/trackpad rejection",
+        "disabled, denied, absent and ambiguous mice use ordinary capture",
+        "startup guard and matching a delayed first horizontal report",
+        "real parent/child IPC, 40 simulated acquisitions, movement/buttons/wheel and release",
+        "heartbeat, blocked open, failed close, disconnect, crash, frozen child and parent",
+        "13 M240 sessions, real IPC, no overlay, temporary hide, 2+8 plus queued deltas, Esc, local takeover, unplug and settings",
+        "synthetic USB NCM device and host filters",
+        "stale IPv4 on an inactive USB driver cannot remain a route",
+        "missing, awaiting IPv4, changed and ambiguous USB hints",
+        "local enumeration, candidate count = 1",
+        "six digits, leading zeros, invalid input, ephemeral session key agreement",
+        "six-byte frames, all tags, coordinate and symbol bounds",
+        "handshake, role direction, early records, leave and re-entry",
+        "exact byte whitelist, no paste frame, bounded pad and backspace",
+        "two simulated surfaces, edges, exits, late events and independent pads",
+        "offline model regression",
+        "local seams, exposed edges, stacked screens, global return coordinates, drag and re-arming",
+        "2000 delayed background re-entries on both sides, no repeat at rest",
+        "delayed first motion, initial jitter and full return after entry protection",
+        "B on the left, unmodified deltas, right return, drag and entry protection",
+        "right, 120 Hz motion, 120 ordered updates, final coordinate retained",
+        "right, 240 Hz motion, 240 ordered updates, final coordinate retained",
+        "right, 1000 Hz motion, 255 ordered updates, final coordinate retained",
+        "left, 120 Hz motion, 120 ordered updates, final coordinate retained",
+        "left, 240 Hz motion, 240 ordered updates, final coordinate retained",
+        "left, 1000 Hz motion, 255 ordered updates, final coordinate retained",
+        "right, immediate B-to-A return, same-event height and interrupted approaches",
+        "left, immediate B-to-A return, same-event height and interrupted approaches",
+        "right, B-to-A displacement after pauses, clicks and reversals, fractional and diagonal travel",
+        "left, B-to-A displacement after pauses, clicks and reversals, fractional and diagonal travel",
+        "first drag, Command-click, wheel and movement recover missed modifier changes",
+        "M240 left shallow and diagonal returns, seam wheel and drag release",
+        "M240 right shallow and diagonal returns, seam wheel and drag release",
+        "M240 modifiers, click counts, simultaneous button changes and wheel ordering",
+        "M240 signed limits, invalid reports, stale timestamps and preserved pending drag",
+        "M240 and AppKit movement coalescing agree at 125 and 1000 Hz",
+        "desktop protocol, edge switching, input ordering, shortcuts and return",
+        "desktop movement, clicks, drag, button pairing, two-axis scrolling",
+        "desktop modifiers, repeat, held-input release, clean re-entry",
+        "synthetic Control-Tab and Command-Tab event order and release in memory",
+        "disconnect releases overlapping chords and all three mouse buttons once",
+        "balanced pointer lock, bounded independent recovery, no repeated warp or stale retries",
+        "strict foreground lock requires focus, hide and detach",
+        "125 Hz same-point hold, stale readback and refused hide, 200 points on B then 2 + 8 return",
+        "1000 Hz same-point hold, stale readback and refused hide, 200 points on B then 2 + 8 return",
+        "both external edges, no entry warp, accelerated and missing raw deltas through 51 ms, 2 + 8 return",
+        "independent per-receiver Caps Lock, restoration echo, case on B, immediate Esc and re-entry",
+        "fast double toggle, unknown lock, refusal, bounded verification and cancellation before losing control",
+        "both edges keep A fixed across coalesced vertical motion, drags and late drift while B moves, then release once",
+        "stale absolute positions, 200 points on B with A still, then 2 on B and 8 on A",
+        "delayed but confirmed cursor corrections survive continuous input",
+        "manual entry, missing positions, wrong screen and refused or ineffective cursor corrections",
+        "all 2048 split motions preserve 10 = 2 on B + 8 on A across immediate and paused returns",
+        "pointer positioning followed immediately by association, unplug and failure handling",
+        "only one foreground or background capture owns input across two sessions",
+        "Esc, emergency stop, system safety shortcuts, secure input and disabled handoff",
+        "simulated Quartz shortcuts reach B once and release all modifiers",
+        "relative Quartz motion after crossing",
+        "release route rejects loopback and synthetic adapters",
+        "independent link-local address range, self and reserved block checks",
+        "real local adapter, scoped sender and receiver parameters (no connection)",
+        "invalid packets, deferred reply, peer lock and duplicate requests",
+        "scoped UDP loopback, automatic retries and single delivery",
+        "immediate receiver restart, bounded bind retries and no listener preemption",
+        "loopback listener",
+        "manual approval required",
+        "encrypted TCP, focus, click, sample key and return",
+        "heartbeat and shutdown",
+        "loopback listener",
+        "wrong pairing code rejected by B",
+        "60 moves at 120 Hz, Cmd-Tab/C/Space, Ctrl-arrows and re-entry",
+        "same desktop session survives 4.5 s idle on B, resumes motion, returns, re-enters and leaves",
+        "desktop approval, dimensions, ordered input, return, re-entry and disconnect",
+        "incompatible modes rejected before approval in both directions",
+        "M240 loopback, drag, wheel, right-click, Command-C, both 2+8 returns and disconnect release",
+        "M240 menu opt-in, authorization, fallback, wheel and reconnect preferences",
+        "first approval yields matching role-bound credentials",
+        "fresh sessions reconnect without a code and wait for local approval",
+        "old sender and old receiver can each reconnect to the new single-peer client",
+        "wrong roles and window mode rejected before discovery",
+        "expired consent cannot be approved or reused while timer callback is pending",
+        "B rejected wrong reconnect credential before approval or control",
+        "only desktop A can place B before or after pairing, preserving digits and side",
+        "optional background control requires both a trusted A and explicit confirmation",
+        "A keeps desktop mode on display changes, suspension and window-mode changes still stop",
+        "B updates permissions in background and foreground, still requiring manual approval",
+        "unchanged B main display preserves pairing, replacing it disconnects both peers",
+        "background edge queue keeps sampling while main thread is busy",
+        "opted-in A can go to background while waiting for B, both sessions survive 100 focus changes",
+        "saved desktop reconnects in background after restart with permission, pause and forget",
+        "six ASCII digits, leading zero, length, backspace, invalid characters and shortcuts",
+        "two offscreen AppKit views, A to B to A, no clicks, no duplicate or pasted text",
+        "focus loss disconnects peer and clears both pads",
+        "escape clears state"
+      ],
+      "checks_total": 94,
+      "metrics": [
+        {
+          "name": "loopback_p50",
+          "value": 0.717,
+          "unit": "ms"
+        },
+        {
+          "name": "loopback_p95",
+          "value": 1.167,
+          "unit": "ms"
+        }
+      ]
+    },
+    {
+      "id": "window",
+      "title": "原生按钮和菜单，解锁时验证透明窗口命中",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 13.876,
+      "exit_code": 0,
+      "checks": [
+        "idle B and C, delayed final move, local takeover, rapid re-entry, menu, fallback and disconnect",
+        "native A placement and background buttons before and after pairing",
+        "actual DeskMenu opens window, pauses for settings, disconnects and resumes without global hotkeys"
+      ],
+      "checks_total": 3,
+      "metrics": []
+    },
+    {
+      "id": "window.skip.1",
+      "title": "WindowServer hit test requires an unlocked screen",
+      "status": "SKIP",
+      "reason": "未满足测试前提"
+    },
+    {
+      "id": "window.skip.2",
+      "title": "capture window integration requires an unlocked screen",
+      "status": "SKIP",
+      "reason": "未满足测试前提"
+    },
+    {
+      "id": "suite.Fleet",
+      "title": "三端控制、左右切换与单侧断线",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 11.416,
+      "exit_code": 0,
+      "checks": [
+        "legacy placement, names, roles, 32 records, pagination and failed Keychain edit",
+        "a cancelled manual pairing and sleep cannot silently resume paused USB control",
+        "bounded per-cable retries, disconnect during authorization sheet, secure-input reconnect guard",
+        "enroll second receiver, cancel without losing first, exchange sides and suspend in menus",
+        "exclusive pointer entry and alternating shortcuts through two TLS links to memory sinks",
+        "only the destination has a visible pointer after each A/B/C handoff, disconnect shows all three",
+        "reordered cables, single drop with held inputs and uninterrupted remaining session",
+        "dropping the first peer before layout approval restores the surviving saved side",
+        "remote input cannot operate receiver settings, releases held buttons, keeps other link",
+        "conflicting saved sides require approval, forget one record, emergency disconnect"
+      ],
+      "checks_total": 10,
+      "metrics": [
+        {
+          "name": "fleet_switches",
+          "value": 200,
+          "unit": "switches"
+        }
+      ]
+    },
+    {
+      "id": "suite.Network",
+      "title": "设备记录与多链路发现",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 7.142,
+      "exit_code": 0,
+      "checks": [
+        "record lengths, keyboard/button bounds, direction, focus and desktop dimensions",
+        "single-device migration, multi-peer edits, individual removal and lossless failure",
+        "all pairing slots, fixed packet length, unrelated peers and stale replies",
+        "heartbeat timeout is confined to one route",
+        "two concurrent encrypted routes, independent disconnects, peer identity and re-entry",
+        "detached sessions release both endpoints without retaining connection callbacks",
+        "invalid dimensions and input after leave close only the offending route"
+      ],
+      "checks_total": 7,
+      "metrics": [
+        {
+          "name": "independent_reconnects",
+          "value": 6,
+          "unit": "cycles"
+        },
+        {
+          "name": "released_endpoints",
+          "value": 12,
+          "unit": "sessions"
+        }
+      ]
+    },
+    {
+      "id": "suite.Stress",
+      "title": "随机多屏往返与输入压力",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 10.481,
+      "exit_code": 0,
+      "checks": [
+        "seeded left/right crossings, multi-display seams, shortcuts, interrupted drags and held keys"
+      ],
+      "checks_total": 1,
+      "metrics": [
+        {
+          "name": "desktop_round_trips",
+          "value": 12000,
+          "unit": "traces"
+        },
+        {
+          "name": "desktop_internal_seams",
+          "value": 60348,
+          "unit": "checks"
+        },
+        {
+          "name": "desktop_motion_samples",
+          "value": 384000,
+          "unit": "samples"
+        },
+        {
+          "name": "desktop_shortcuts",
+          "value": 12000,
+          "unit": "chords"
+        },
+        {
+          "name": "desktop_held_releases",
+          "value": 12000,
+          "unit": "checks"
+        },
+        {
+          "name": "desktop_delayed_fast_entries",
+          "value": 0,
+          "unit": "traces"
+        }
+      ]
+    },
+    {
+      "id": "fixture",
+      "title": "构建独立 A / B 测试端",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 2.289,
+      "exit_code": 0,
+      "checks": [],
+      "checks_total": 0,
+      "metrics": []
+    },
+    {
+      "id": "stall",
+      "title": "B 暂停 300 ms，恢复后按序完成六轮按下和释放",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 0.96,
+      "exit_code": 0,
+      "checks": [
+        "two processes, loopback TLS, stall"
+      ],
+      "checks_total": 1,
+      "metrics": []
+    },
+    {
+      "id": "kill-a",
+      "title": "按键和鼠标按下时强停 A，B 断开并清理内存事件",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 0.094,
+      "exit_code": 0,
+      "checks": [
+        "two processes, loopback TLS, kill-a"
+      ],
+      "checks_total": 1,
+      "metrics": [
+        {
+          "name": "fault_to_exit",
+          "value": 3.1,
+          "unit": "ms"
+        }
+      ]
+    },
+    {
+      "id": "kill-b",
+      "title": "按键和鼠标按下时强停 B，A 检测到连接断开",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 0.088,
+      "exit_code": 0,
+      "checks": [
+        "two processes, loopback TLS, kill-b"
+      ],
+      "checks_total": 1,
+      "metrics": [
+        {
+          "name": "fault_to_exit",
+          "value": 3.2,
+          "unit": "ms"
+        }
+      ]
+    },
+    {
+      "id": "silent-a",
+      "title": "暂停 A 的心跳，B 超时后清理内存事件",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 5.063,
+      "exit_code": 0,
+      "checks": [
+        "two processes, loopback TLS, silent-a"
+      ],
+      "checks_total": 1,
+      "metrics": [
+        {
+          "name": "fault_to_exit",
+          "value": 4968.2,
+          "unit": "ms"
+        }
+      ]
+    },
+    {
+      "id": "expired",
+      "title": "B 主队列阻塞超过心跳期限，恢复后丢弃积压输入",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 5.64,
+      "exit_code": 0,
+      "checks": [
+        "two processes, loopback TLS, expired"
+      ],
+      "checks_total": 1,
+      "metrics": [
+        {
+          "name": "fault_to_exit",
+          "value": 5519.9,
+          "unit": "ms"
+        }
+      ]
+    },
+    {
+      "id": "backlog",
+      "title": "A 同步发送突发移动，验证队列上限和 B 端清理",
+      "status": "PASS",
+      "reason": "",
+      "seconds": 0.113,
+      "exit_code": 0,
+      "checks": [
+        "two processes, loopback TLS, backlog"
+      ],
+      "checks_total": 1,
+      "metrics": [
+        {
+          "name": "fault_to_exit",
+          "value": 3.4,
+          "unit": "ms"
+        }
+      ]
+    },
+    {
+      "id": "soak",
+      "title": "双进程持续交接，检查顺序、按键与按钮释放",
+      "status": "SKIP",
+      "reason": "仅耐久模式运行"
+    },
+    {
+      "id": "manual.usb",
+      "title": "两台 Mac 的 USB 识别、断线重插、睡眠唤醒和端到端延迟",
+      "status": "UNVERIFIED",
+      "reason": "需专用真机环境"
+    },
+    {
+      "id": "manual.fleet",
+      "title": "三台 Mac 双线直连，左右切换并分别拔插一条线，确认另一条接口及会话不受影响",
+      "status": "UNVERIFIED",
+      "reason": "需专用真机环境"
+    },
+    {
+      "id": "manual.login",
+      "title": "登录启动默认不注册，用户从菜单主动启用后验证重新登录及关闭选项",
+      "status": "UNVERIFIED",
+      "reason": "需专用真机环境"
+    },
+    {
+      "id": "manual.input",
+      "title": "真实系统授权、后台键鼠拦截、F3、快捷键归属及输入释放",
+      "status": "UNVERIFIED",
+      "reason": "需专用真机环境"
+    },
+    {
+      "id": "manual.displays",
+      "title": "真实外接屏热插拔、缩放、跨屏手感和光标可见性",
+      "status": "UNVERIFIED",
+      "reason": "需专用真机环境"
+    },
+    {
+      "id": "manual.keychain",
+      "title": "签名更新后的辅助功能权限和真实钥匙串保存、重启与遗忘",
+      "status": "UNVERIFIED",
+      "reason": "需专用真机环境"
+    }
+  ],
+  "version": "1.1.0",
+  "sources_sha256": "1d7b520e11925978673aa738b38c4ad3608cab09879ed036ee728f7cb09d09f2",
+  "status": "PASS",
+  "seconds": 180.229,
+  "summary": {
+    "PASS": 12,
+    "FAIL": 0,
+    "TIMEOUT": 0,
+    "SKIP": 3,
+    "UNVERIFIED": 6
+  }
+}

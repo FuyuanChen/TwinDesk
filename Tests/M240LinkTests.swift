@@ -1,0 +1,159 @@
+// Real Session transport over lo0 only. Reports and keys are synthetic,
+// and DesktopOutput sends every Quartz event to an in-memory sink.
+import AppKit
+import Carbon.HIToolbox
+import Darwin
+
+@main
+struct M240LinkTests {
+    static let size = CGSize(width: 1440, height: 901)
+
+    static func key(_ type: NSEvent.EventType, _ code: Int, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+        NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: UInt16(code))!
+    }
+
+    static func crossing(_ side: DesktopSide) -> [Frame] {
+        let towardA = side == .left ? 1 : -1
+        var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side)
+        var frames = stream.begin([])
+        func report(_ ms: Int, dx: Int = 0, dy: Int = 0, buttons: UInt8 = 0, wheel: Int = 0) {
+            let output = stream.handleM240(dx: dx, dy: dy, buttons: buttons, wheel: wheel, now: Double(ms) / 1000)
+            // Match DesktopCapture.leave() when a coalesced move reaches the seam.
+            if output.last == .leave, let edge = stream.edgeFrame { frames.append(edge) }
+            frames += output
+        }
+        report(1, dx: -towardA * 12, dy: 2)
+        report(2, dx: -towardA * 4, dy: 3, buttons: 1)
+        report(3, dx: -towardA * 6, dy: 2, buttons: 1)
+        report(4, dx: -towardA * 8, dy: -7)
+        report(5, wheel: 2)
+        report(6, wheel: -1)
+        report(7, buttons: 2)
+        report(8)
+        frames += stream.handle(key(.keyDown, kVK_ANSI_C, .command), now: 0.009)
+        // Command release must synthesize the missing C key-up before moving.
+        frames += stream.handle(key(.flagsChanged, kVK_Command, []), now: 0.010)
+        report(11, dx: towardA * 48)
+        report(12, dx: towardA * 10, dy: towardA * 50)
+
+        let screen = CaptureScreen(id: 2, frame: CGRect(x: -1920, y: 100, width: 1920, height: 1081),
+                                   bounds: CGRect(x: -1920, y: -280, width: 1920, height: 1081))
+        let landing = stream.returnPoint(on: screen)
+        precondition(stream.closed && !stream.movePending && frames.last == .leave && stream.returnOverflow == 8)
+        precondition(landing.x == (side == .left ? -1912 : -9))
+        precondition(abs(landing.y - CGFloat(260 + 52 * towardA)) < 1e-6)
+        return frames
+    }
+
+    static func verifyCrossing(_ events: [CGEvent], _ side: DesktopSide) {
+        let towardA = side == .left ? 1 : -1
+        func point(_ distance: Int, _ y: Int) -> CGPoint {
+            CGPoint(x: side == .left ? 1439 - distance : distance, y: y)
+        }
+        precondition(events.map(\.type) == [
+            .mouseMoved, .mouseMoved, .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp,
+            .scrollWheel, .scrollWheel, .rightMouseDown, .rightMouseUp,
+            .flagsChanged, .keyDown, .keyUp, .flagsChanged, .mouseMoved, .mouseMoved
+        ])
+        precondition(events[0].location == point(20, 450) && events[0].flags == [])
+        precondition(events[0].getIntegerValueField(.mouseEventDeltaX) == 0)
+        precondition(events[1].location == point(32, 452))
+        precondition(events[2...3].allSatisfy { $0.location == point(36, 455) })
+        precondition(events[4...9].allSatisfy { $0.location == point(50, 450) })
+        precondition(events[4].getIntegerValueField(.mouseEventDeltaX) == Int64(-14 * towardA))
+        precondition(events[4].getIntegerValueField(.mouseEventDeltaY) == -5)
+        precondition(events[6].getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == 24)
+        precondition(events[7].getIntegerValueField(.scrollWheelEventPointDeltaAxis1) == -12)
+        precondition(events[8...9].allSatisfy { $0.getIntegerValueField(.mouseEventButtonNumber) == 1 })
+        precondition(events[10...13].map(\.flags) == [.maskCommand, .maskCommand, .maskCommand, []])
+        precondition(events[11...12].allSatisfy { $0.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_C) })
+        precondition(events[14].location == point(2, 450))
+        precondition(events[15].location == point(0, 450 + 10 * towardA) && events[15].flags == [])
+    }
+
+    static func fail(_ reason: String) -> Never {
+        print("FAIL: M240 loopback " + reason)
+        exit(1)
+    }
+
+    static func main() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { fail("timeout") }
+        DispatchQueue.main.async { connect() }
+        dispatchMain()
+    }
+
+    static func connect() {
+        let route = CableRoute.loopback(UInt16.random(in: 39000...40999))
+        precondition(route.nic.type == .loopback && route.link.name == "lo0" && route.link.address == "127.0.0.1")
+        let invite = Invitation()
+        let a = Session(route: route, role: .sender, mode: .desktop)
+        let b = Session(route: route, role: .receiver, mode: .desktop)
+        let sides: [DesktopSide] = [.left, .right]
+        var frames = sides.flatMap(crossing)
+        // Third entry ends without a leave, button-up, key-up or modifier release.
+        var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
+        frames += stream.begin(.shift)
+        frames += stream.handleM240(dx: 0, dy: 0, buttons: 4, wheel: 0, now: 0.01)
+        frames += stream.handle(key(.keyDown, kVK_ANSI_A, .shift), now: 0.02)
+        var events = [CGEvent]()
+        let output = DesktopOutput { events.append($0) }
+        var received = 0, leaves = 0
+        var approved = false, senderClosed = false
+
+        a.update = { event in
+            switch event {
+            case .pairing: break
+            case .active:
+                guard approved, a.desktopSize == size else { fail("sender approval") }
+                for frame in frames { a.send(frame) }
+            case .closed(let reason):
+                guard a.userStopped && received == frames.count else { fail(reason) }
+                senderClosed = true
+            default: fail("unexpected sender update")
+            }
+        }
+        b.update = { event in
+            switch event {
+            case .listening: a.start(invite)
+            case .prompt: b.approveDesktop(width: 1440, height: 901)
+            case .active:
+                guard b.desktopSize == size else { fail("receiver dimensions") }
+                approved = true
+            case .display(let frame):
+                guard approved, received < frames.count, frame == frames[received] else { fail("frame order") }
+                received += 1
+                switch frame {
+                case .desktop(let input):
+                    guard output.apply(input) else { fail("rejected input") }
+                case .leave:
+                    output.releaseAll()
+                    verifyCrossing(events, sides[leaves])
+                    events.removeAll()
+                    leaves += 1
+                default: fail("unexpected frame")
+                }
+                if received == frames.count {
+                    precondition(leaves == 2)
+                    precondition(events.map(\.type) == [.mouseMoved, .flagsChanged, .otherMouseDown, .keyDown])
+                    precondition(events[2...3].allSatisfy { $0.flags == .maskShift })
+                    a.disconnect()
+                }
+            case .closed(let reason):
+                guard senderClosed && !b.userStopped && received == frames.count else { fail(reason) }
+                // Mirror the receiver's close callback. Repeating cleanup is safe.
+                output.releaseAll()
+                output.releaseAll()
+                precondition(events.dropFirst(4).map(\.type) == [.keyUp, .otherMouseUp, .flagsChanged])
+                precondition(events[4].getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_A))
+                precondition(events[5].getIntegerValueField(.mouseEventButtonNumber) == 2)
+                precondition(events[6].flags == [])
+                print("PASS: M240 loopback, drag, wheel, right-click, Command-C, both 2+8 returns and disconnect release")
+                exit(0)
+            default: fail("unexpected receiver update")
+            }
+        }
+        b.start(invite)
+    }
+}

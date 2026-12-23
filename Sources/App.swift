@@ -97,6 +97,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 @main
 struct TwinDeskLab {
     static func main() {
+        // The supervised HID worker must never launch another Desk, open a
+        // window, pair, register a hot key or take app focus.
+        if CommandLine.arguments.dropFirst().first == M240Worker.flag {
+            M240Worker.run()
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

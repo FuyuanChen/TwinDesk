@@ -1,0 +1,198 @@
+import AppKit
+
+/// Sender preferences. Only the submenu queries HID, never the status-bar
+/// refresh path. Opening either menu must not request access or seize a device.
+final class DeskM240Menu: NSObject, NSMenuDelegate {
+    private weak var desk: Desk?
+    private let controller: M240Controller
+    private var cachedTargets: (time: TimeInterval, count: Int)?
+
+    init(controller: M240Controller = .shared) {
+        self.controller = controller
+        super.init()
+    }
+
+    #if LAB_TESTING
+    var testAccess = "unknown"
+    var testTargets = { 0 }
+    var testConfirm = { false }
+    private(set) var testRequests = 0
+    private(set) var testSettings = 0
+    #endif
+
+    func append(to menu: NSMenu, desk: Desk) {
+        guard desk.mode == .desktop, desk.role == .sender,
+              desk.senderOptions || (desk.scene == .home && desk.savedRole != .receiver) else { return }
+        self.desk = desk
+        let item = menu.addItem(withTitle: "M240 B 实验模式", action: nil, keyEquivalent: "")
+        item.state = controller.enabled ? .on : .off
+        let submenu = NSMenu(title: item.title)
+        submenu.autoenablesItems = false
+        submenu.delegate = self
+        item.submenu = submenu
+    }
+
+    private var access: String {
+        #if LAB_TESTING
+        return testAccess
+        #else
+        return M240Hardware.access
+        #endif
+    }
+
+    private func targetCount() -> Int {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cachedTargets, now - cachedTargets.time < 1 { return cachedTargets.count }
+        #if LAB_TESTING
+        let count = testTargets()
+        #else
+        let count = M240Hardware.targets().count
+        #endif
+        cachedTargets = (now, count)
+        return count
+    }
+
+    private func canConfigure(_ desk: Desk) -> Bool {
+        desk.senderOptions && desk.scene == .live && !desk.managing && !desk.readingHelp &&
+            !desk.confirmPlacement && desk.window?.attachedSheet == nil
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let desk else { return }
+        func add(_ title: String, _ action: Selector? = nil) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = action != nil
+        }
+        let enabled = controller.enabled
+        if enabled { add("关闭实验模式", #selector(disable)) }
+        guard desk.senderOptions && desk.scene == .live else {
+            add("以 A 端身份连接后可设置")
+            return
+        }
+        guard canConfigure(desk) else {
+            add("请先完成当前设置")
+            return
+        }
+        guard desk.backgroundEnabled && desk.backgroundPermission else {
+            add("普通模式 · 需开启辅助功能和「后台与快捷键」")
+            add("开启后台与快捷键…", #selector(enableBackground))
+            return
+        }
+        guard enabled else {
+            add("普通模式 · 实验功能未开启")
+            add("开启实验模式…", #selector(enable))
+            return
+        }
+        let authorization = access
+        if authorization != "granted" {
+            add("普通模式 · 输入监控未授权")
+            if authorization == "unknown" { add("申请输入监控…", #selector(authorize)) }
+            add("打开输入监控设置…", #selector(openSettings))
+            add("授权后请退出并重新打开 TwinDesk Lab")
+        } else {
+            switch targetCount() {
+            case 0: add("普通模式 · 未找到兼容的 M240 B")
+            case 1: add(controller.status)
+            default: add("普通模式 · 请只连接一只 M240 B")
+            }
+        }
+        if let lastAttempt = controller.lastAttempt { add(lastAttempt) }
+        menu.addItem(.separator())
+        add("M240 B 自然滚动", #selector(toggleWheel))
+        menu.items.last?.state = controller.reverseWheel ? .on : .off
+    }
+
+    @objc private func enableBackground() {
+        guard let desk, canConfigure(desk), !desk.backgroundEnabled else { return }
+        desk.requestBackgroundFromMenu()
+    }
+
+    @objc private func disable() {
+        controller.enabled = false
+        cachedTargets = nil
+    }
+
+    @objc private func toggleWheel() {
+        guard let desk, canConfigure(desk), controller.enabled else { return }
+        controller.reverseWheel.toggle()
+    }
+
+    @objc private func enable() {
+        guard let desk, canConfigure(desk), !controller.enabled,
+              desk.backgroundEnabled, desk.backgroundPermission else { return }
+        let authorization = access
+        desk.readingHelp = true
+        confirm(desk, authorization: authorization) { [weak self, weak desk] accepted in
+            guard let desk else { return }
+            defer { desk.readingHelp = false }
+            guard let self, accepted, desk.senderOptions, desk.scene == .live,
+                  desk.backgroundEnabled, desk.backgroundPermission else { return }
+            self.controller.enabled = true
+            self.cachedTargets = nil
+            if authorization != "granted" { self.openPermission(for: desk) }
+        }
+    }
+
+    private func confirm(_ desk: Desk, authorization: String, reply: @escaping (Bool) -> Void) {
+        #if LAB_TESTING
+        reply(testConfirm())
+        #else
+        guard let window = desk.window else { return reply(false) }
+        let alert = NSAlert()
+        alert.messageText = "在 A 端开启 M240 B 实验模式？"
+        alert.informativeText = """
+        跨到接收端时，TwinDesk Lab 会临时独占外接的 M240 B 鼠标。内置触控板保持可用。滑动触控板或按 Esc 可返回 A 并释放鼠标。
+
+        需要为本应用开启「辅助功能」和「输入监控」，并启用「后台与快捷键」。未找到匹配鼠标或权限不足时使用普通模式。若接管失败，鼠标留在 A，再次触边可重试。A 会记住此选择。
+        """
+        alert.addButton(withTitle: "取消")
+        if authorization == "granted" {
+            alert.addButton(withTitle: "确认开启")
+        } else {
+            alert.informativeText += "\n\n请在「系统设置 → 隐私与安全性 → 输入监控」中允许 TwinDesk Lab，然后退出并重新打开本应用。"
+            alert.addButton(withTitle: authorization == "denied" ? "开启并打开输入监控设置" : "开启并申请输入监控")
+        }
+        // A user-requested sheet may become key. No activation is triggered
+        // by an edge crossing, permission change, or hardware notification.
+        desk.showWindow()
+        alert.beginSheetModal(for: window) { reply($0 == .alertSecondButtonReturn) }
+        #endif
+    }
+
+    @objc private func authorize() {
+        guard let desk, canConfigure(desk), controller.enabled else { return }
+        openPermission(for: desk)
+    }
+
+    @objc private func openSettings() {
+        guard let desk, canConfigure(desk), controller.enabled else { return }
+        showInputSettings(for: desk)
+    }
+
+    private func openPermission(for desk: Desk) {
+        switch access {
+        case "granted": return
+        case "denied": showInputSettings(for: desk)
+        default:
+            #if LAB_TESTING
+            testRequests += 1
+            #else
+            M240Hardware.requestAccess()
+            #endif
+        }
+    }
+
+    private func showInputSettings(for desk: Desk) {
+        #if LAB_TESTING
+        testSettings += 1
+        #else
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"),
+           NSWorkspace.shared.open(url) { return }
+        desk.issue = "请打开「系统设置 → 隐私与安全性 → 输入监控」并允许 TwinDesk Lab，然后重新打开本应用。"
+        desk.showWindow()
+        desk.needsDisplay = true
+        #endif
+    }
+}

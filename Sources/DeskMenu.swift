@@ -5,6 +5,7 @@ import Carbon.HIToolbox
 /// A single visible way out, shared by both sender sessions and available while disconnected.
 final class DeskMenu: NSObject, NSMenuDelegate {
     private weak var desk: Desk?
+    private let mouseMenu = DeskM240Menu()
     #if LAB_TESTING
     private let item: NSStatusItem? = nil
     #else
@@ -78,6 +79,7 @@ final class DeskMenu: NSObject, NSMenuDelegate {
             append(hasShortcut ? "断开所有连接     ⌃⌥⌘." : "断开所有连接", #selector(stop))
         }
         menu.addItem(.separator())
+        mouseMenu.append(to: menu, desk: desk)
         if desk.canForget && (desk.scene == .home || desk.scene == .live) && desk.mode == .desktop {
             append("管理已记住的设备…", #selector(manageDevices))
         }

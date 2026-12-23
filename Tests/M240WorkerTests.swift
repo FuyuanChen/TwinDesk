@@ -1,0 +1,130 @@
+import Foundation
+
+@main struct WorkerTests {
+    static var now: Double { ProcessInfo.processInfo.systemUptime }
+    static func wait(_ c: @autoclosure () -> Bool, _ message: String) {
+        let deadline = now + 4
+        while !c() {
+            precondition(now < deadline, message)
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.002))
+        }
+    }
+    static func main() {
+        if CommandLine.arguments.dropFirst().first == M240Worker.flag { M240Worker.run() }
+        var gate = M240Approach()
+        precondition(!gate.accepts(-1, at: 0) && gate.accepts(0, at: 0))
+        gate.observe(dx: 1, now: 0.1)
+        precondition(!gate.accepts(-1, at: 0.11) && gate.accepts(1, at: 0.12))
+        gate.observe(dx: 0, now: 0.2)
+        precondition(!gate.accepts(1, at: 0.21))
+        gate.observe(dx: -2, now: 0.3)
+        precondition(gate.accepts(-1, at: 0.31))
+        let report = M240Report(dx: -2048, dy: 2047, buttons: 7, wheel: -128)
+        let bytes = M240Packet(.motion, UInt32.max, report).bytes
+        let packet = M240Packet(bytes)!
+        precondition(packet.report == report && packet.serial == UInt32.max && packet.op == .motion)
+        for n in 0..<bytes.count { precondition(M240Packet(Array(bytes.prefix(n))) == nil) }
+        for i in [0,1,3,5,7] {
+            var bad = bytes
+            bad[i] = 0x73
+            precondition(M240Packet(bad) == nil)
+        }
+        print("PASS: private packet validation and relative edge direction, stale/trackpad rejection")
+        let suite = "local.twindesk.mock." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = M240Controller(defaults: defaults)
+        let owner = NSObject(), second = NSObject()
+        var reports = [M240Report]()
+        var failures = 0
+        func enter(_ direction: Int = 0) -> M240Entry {
+            controller.begin(direction: direction, report: { reports.append($0) }, interrupted: { failures += 1 })
+        }
+        precondition(!controller.enabled)
+        controller.register(owner, eligible: true)
+        precondition(enter() == .ordinary)
+        M240Hardware.access = "denied"
+        controller.enabled = true
+        precondition(enter() == .ordinary && !controller.isReady)
+        M240Hardware.access = "granted"
+        for ids: [UInt64] in [[], [7, 14]] {
+            M240Hardware.ids = ids
+            controller.enabled = true
+            precondition(enter() == .ordinary && !controller.isReady)
+        }
+        print("PASS: disabled, denied, absent and ambiguous mice use ordinary capture")
+        M240Hardware.ids = [7]
+        func start(_ name: String) {
+            controller.enabled = false
+            setenv("M240_FIXTURE", name, 1)
+            controller.enabled = true
+            wait(controller.isReady, "worker failed to prepare: " + name)
+        }
+        controller.enabled = false
+        setenv("M240_FIXTURE", "late", 1)
+        controller.enabled = true
+        precondition(enter() == .skip, "ordinary mode leaked during startup")
+        wait(controller.isReady, "delayed worker failed to prepare")
+        precondition(enter(1) == .exclusive && controller.active)
+        wait(reports.count == 2, "no movement after late direction match")
+        reports.removeAll()
+        controller.end()
+        precondition(controller.lastAttempt == "上次独占已释放")
+        print("PASS: startup guard and matching a delayed first horizontal report")
+        start("motion")
+        precondition(enter(-1) == .skip && !controller.active)
+        precondition(controller.lastAttempt?.contains("未匹配") == true)
+        controller.register(second, eligible: true)
+        controller.register(owner, eligible: false)
+        for i in 1...40 {
+            precondition(enter() == .exclusive && controller.active)
+            wait(reports.count == i * 2, "missing or repeated motion packet")
+            precondition(reports[i * 2 - 2] == report && reports.last?.wheel == 127)
+            controller.end()
+            precondition(!controller.active && controller.isReady)
+        }
+        precondition(failures == 0)
+        print("PASS: real parent/child IPC, 40 simulated acquisitions, movement/buttons/wheel and release")
+        start("idle")
+        precondition(enter() == .exclusive)
+        let until = now + 1.6
+        while now < until { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        precondition(controller.active && controller.isReady && failures == 0)
+        controller.end()
+        precondition(controller.lastAttempt?.contains("未收到鼠标数据") == true)
+        for mode in ["stuckOpen", "refuse"] {
+            start(mode)
+            let began = now
+            precondition(enter() == .skip && now - began < 0.5 && !controller.active)
+            if mode == "stuckOpen" { precondition(enter() == .skip) }
+            wait(enter() == .ordinary, "fallback before stuck child exits")
+        }
+        start("closeError")
+        precondition(enter() == .exclusive)
+        controller.end()
+        precondition(!controller.isReady && !controller.active)
+        wait(enter() == .ordinary, "failed close did not retire worker")
+        for mode in ["unplug", "crash", "hang", "idle"] {
+            start(mode)
+            let before = failures
+            precondition(enter() == .exclusive)
+            // Simulate the parent being unable to send heartbeats.
+            if mode == "idle" { Thread.sleep(forTimeInterval: 1.8) }
+            wait(!controller.active, "watchdog failed: " + mode)
+            precondition(!controller.isReady && failures == before + 1)
+            wait(enter() == .ordinary, "fallback never recovered")
+        }
+        start("idle")
+        precondition(enter() == .exclusive)
+        let silentDeadline = now + 7
+        while controller.active && now < silentDeadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }
+        precondition(!controller.active && failures == 5)
+        start("idle")
+        precondition(enter() == .exclusive)
+        controller.register(second, eligible: false)
+        precondition(failures == 6 && !controller.active && !controller.isReady)
+        print("PASS: heartbeat, blocked open, failed close, disconnect, crash, frozen child and parent")
+    }
+}

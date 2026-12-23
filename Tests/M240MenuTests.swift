@@ -1,0 +1,102 @@
+import AppKit
+
+#if !LAB_TESTING
+#error("M240MenuTests requires simulated HID and permission prompts")
+#endif
+
+private final class MenuDesk: Desk {
+    var trusted = true
+    override var backgroundPermission: Bool { trusted }
+    override var hasPermission: Bool { true }
+    override func showWindow() { preconditionFailure("Unexpected activation") }
+    override func confirmBackground(trusted: Bool, reply: @escaping (Bool) -> Void) {
+        preconditionFailure("Unexpected permission prompt")
+    }
+}
+
+/// Exercise AppKit menu items in memory without displaying a menu or window.
+@main
+struct M240MenuTests {
+    static func main() {
+        let suite = "local.twindesk.m240-menu.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "com.apple.swipescrolldirection")
+        let desk = MenuDesk(frame: NSRect(origin: .zero, size: Desk.size), defaults: defaults)
+        let controller = M240Controller(defaults: defaults)
+        let branch = DeskM240Menu(controller: controller)
+        let root = NSMenu()
+        desk.role = .receiver
+        branch.append(to: root, desk: desk)
+        precondition(root.items.isEmpty)
+        desk.role = .sender
+        branch.append(to: root, desk: desk)
+        let item = root.item(withTitle: "M240 B 实验模式")!
+        let menu = item.submenu!
+        precondition(item.isEnabled && item.state == .off && !controller.enabled && !controller.reverseWheel)
+
+        func update() { branch.menuNeedsUpdate(menu) }
+        func has(_ text: String) -> Bool { menu.items.contains { $0.title.contains(text) } }
+        func click(_ title: String) {
+            let entry = menu.item(withTitle: title)!
+            precondition(entry.isEnabled && entry.target === branch)
+            _ = branch.perform(entry.action!)
+        }
+        var count = 0, scans = 0
+        branch.testTargets = { scans += 1; return count }
+        update()
+        precondition(has("连接后可设置") && !has("开启实验模式"))
+        desk.scene = .live
+        update()
+        precondition(has("开启后台与快捷键") && !has("开启实验模式"))
+        defaults.set(true, forKey: "senderBackgroundEnabled")
+        desk.refreshControls()
+        update()
+        precondition(has("开启实验模式") && scans == 0 && branch.testRequests == 0)
+        click("开启实验模式…") // Default reply is Cancel.
+        precondition(!controller.enabled && !desk.readingHelp && branch.testRequests == 0)
+        branch.testConfirm = { desk.scene = .home; return true }
+        click("开启实验模式…") // Pair dropped during the alert.
+        precondition(!controller.enabled && !desk.readingHelp && branch.testRequests == 0)
+        desk.scene = .live
+        branch.testConfirm = { precondition(desk.readingHelp); return true }
+        click("开启实验模式…")
+        click("开启实验模式…") // A stale action must not request access twice.
+        update()
+        precondition(controller.enabled && !controller.active && !controller.isReady)
+        precondition(has("输入监控未授权") && branch.testRequests == 1 && branch.testSettings == 0)
+        click("申请输入监控…")
+        branch.testAccess = "denied"
+        update()
+        precondition(branch.testRequests == 2 && !has("申请输入监控") && scans == 0)
+        click("打开输入监控设置…")
+        precondition(branch.testSettings == 1)
+
+        branch.testAccess = "granted"
+        update()
+        precondition(has("未找到兼容") && scans == 1)
+        update()
+        precondition(scans == 1)
+        for n in [2, 1] {
+            click("关闭实验模式")
+            count = n
+            update()
+            click("开启实验模式…")
+            update()
+            precondition(has(n == 2 ? "只连接一只" : controller.status))
+        }
+        precondition(branch.testRequests == 2 && branch.testSettings == 1)
+        click("M240 B 自然滚动")
+        let reopened = M240Controller(defaults: defaults)
+        precondition(reopened.enabled && reopened.reverseWheel && !reopened.active && !reopened.isReady)
+        desk.trusted = false
+        desk.refreshControls()
+        update()
+        precondition(has("普通模式") && has("开启后台与快捷键"))
+        desk.scene = .home
+        update()
+        click("关闭实验模式")
+        precondition(!controller.enabled && !desk.readingHelp)
+        print("PASS: M240 menu opt-in, authorization, fallback, wheel and reconnect preferences")
+    }
+}

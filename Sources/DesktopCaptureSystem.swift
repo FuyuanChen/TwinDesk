@@ -4,6 +4,10 @@ import Carbon.HIToolbox
 /// System boundaries for the sender. The window integration test links an
 /// in-memory implementation instead, without installing a tap or moving HID.
 enum DesktopCaptureSystem {
+    static func screens() -> [CaptureScreen] { CaptureScreen.current() }
+    static func stillValid(_ screen: CaptureScreen) -> Bool {
+        CGDisplayIsActive(screen.id) != 0 && CGDisplayBounds(screen.id) == screen.bounds
+    }
     static let pointer = DesktopPointerLock.shared
     static var mouseLocation: CGPoint { NSEvent.mouseLocation }
     static var buttons: Int { NSEvent.pressedMouseButtons }
