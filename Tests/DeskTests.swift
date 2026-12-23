@@ -52,6 +52,7 @@ struct DeskTests {
         DispatchQueue.main.asyncAfter(deadline:.now()+0.02) { until(check,then:action) }
     }
     static func main() {
+        desktopEscape()
         DispatchQueue.main.asyncAfter(deadline:.now()+30) { fail("timeout") }
         DispatchQueue.main.async {
             precondition(a.mode == .desktop && b.mode == .desktop)
@@ -72,6 +73,71 @@ struct DeskTests {
             }
         }
         RunLoop.main.run()
+    }
+    // The loopback sender replaces hardware capture with testEngaged. The
+    // desks, approval, wire protocol, receiver and release events are real.
+    static func desktopEscape() {
+        func wait(_ ok: @autoclosure () -> Bool, line: UInt = #line) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while !ok() {
+                if ProcessInfo.processInfo.systemUptime >= deadline { fail("desktop Esc line \(line)") }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.003))
+            }
+        }
+        let suite = "local.twindesk.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "senderBackgroundEnabled")
+        let frame = NSRect(origin: .zero, size: Desk.size)
+        let sender = TestDesk(frame: frame, defaults: defaults, peerStore: MemoryStore())
+        let receiver = TestDesk(frame: frame, defaults: defaults, peerStore: MemoryStore())
+        sender.trusted = true
+        receiver.granted = true
+        let route = CableRoute.loopback(UInt16.random(in: 46800...48999))
+        receiver.pair(.receiver, route: route, invite: invitation)
+        wait(receiver.scene == .showing)
+        sender.pair(.sender, route: route, invite: invitation, remember: true)
+        wait(sender.scene == .waiting && receiver.scene == .consent)
+        receiver.act(.allowRemember)
+        wait(sender.scene == .live && receiver.scene == .live)
+        let link = sender.links[0], sink = receiver.desktop!
+        precondition(sender.backgroundEnabled && sender.savedRole == .sender)
+        for attempt in 0..<4 {
+            sender.active = attempt == 0 || attempt == 2
+            if sender.active { sender.regainedFocus() } else { sender.lostFocus() }
+            precondition(link.control.canEnter() && !link.control.engaged)
+            link.control.testEngaged = true
+            let n = sink.testReceived.count
+            link.session.send(.desktop(.move(72, 85)))
+            link.session.send(.desktop(.button(0, true, 1)))
+            link.session.send(.desktop(.modifiers(1)))
+            link.session.send(.desktop(.key(0, true, false, 1)))
+            wait(sink.remote && sink.testReceived.count == n + 4)
+            switch attempt {
+            case 0, 1: sender.type("", key: 53)  // App-directed Esc, foreground or hidden
+            case 2: sender.cancelOperation(nil)  // AppKit command dispatch
+            default:
+                // A global Esc with a different app in front takes the tap path.
+                precondition(DesktopHandoff.route(.keyDown, code: 53, flags: .maskShift,
+                                                   secure: false) == .returnLocal)
+                link.control.returnLocal()
+            }
+            precondition(sender.scene == .live && !sender.paused && !link.control.engaged)
+            // Duplicate delivery and keyboard repeat after release must be inert.
+            sender.active = true
+            sender.type("", key: 53)
+            sender.type("", repeatKey: true, key: 53)
+            precondition(sender.scene == .live && !sender.paused && sender.links.first === link)
+            wait(!sink.remote && sink.testReceived.count == n + 7)
+            precondition(!link.control.engaged && link.control.canEnter())
+            precondition(receiver.desktop === sink && !receiver.paused)
+            precondition(sink.testReceived.suffix(3).map(\.type) == [.keyUp, .leftMouseUp, .flagsChanged])
+            precondition(sink.testReceived.last?.flags == [])
+        }
+        sender.act(.stop)
+        wait(receiver.scene == .home)
+        precondition(sender.paused && sender.links.isEmpty)
+        print("PASS: desktop Esc preserves the paired session, releases held input and allows re-entry")
     }
     static func sideTest() {
         let suite = "local.twindesk.tests.\(UUID().uuidString)"

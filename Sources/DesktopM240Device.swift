@@ -213,21 +213,50 @@ final class M240Callbacks {
     let layout: M240Layout
     static let capacity = 64  // Also accommodates the unused vendor report.
     let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: capacity)
-    private var report: ((M240Report) -> Void)?
+    private var report: ((M240Report, Double) -> Void)?
+    private var pending = [(M240Report, Double)]()
     private var lost: (() -> Void)?
     private(set) var failed = false
 
-    init(layout: M240Layout, report: @escaping (M240Report) -> Void, lost: @escaping () -> Void) {
+    convenience init(layout: M240Layout, report: @escaping (M240Report) -> Void, lost: @escaping () -> Void) {
+        self.init(layout: layout, timed: { frame, _ in report(frame) }, lost: lost)
+    }
+
+    init(layout: M240Layout, timed report: @escaping (M240Report, Double) -> Void, lost: @escaping () -> Void) {
         self.layout = layout
         self.report = report
         self.lost = lost
     }
 
-    func receive(id: UInt32, bytes: UnsafeBufferPointer<UInt8>) {
+    private static let secondsPerTick: Double = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return Double(info.numer) / Double(info.denom) / 1e9
+    }()
+
+    func receive(id: UInt32, bytes: UnsafeBufferPointer<UInt8>, ticks: UInt64 = 0) {
         guard report != nil, id != 17 else { return }
         guard id == 2, let frame = layout.decode(bytes) else { fail(); return }
         // Leave IOKit's callback stack before the owner may close the device.
-        DispatchQueue.main.async { [weak self] in self?.report?(frame) }
+        guard pending.count < 128 else { fail(); return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let time = Double(ticks) * Self.secondsPerTick
+        // The input timestamp and the sampler use uptime, excluding sleep.
+        // Do not assign an old packet the timestamp of a later async delivery.
+        // On a driver without a usable clock, keep the existing callback
+        // time for direction only. A zero timestamp disables reconstruction.
+        pending.append((frame, ticks == 0 || time > now + 0.001 || time < now - 60 ? 0 : min(now, time)))
+        if pending.count == 1 {
+            DispatchQueue.main.async { [weak self] in self?.drain() }
+        }
+    }
+
+    // Called on the same serial queue before either ownership transition.
+    // Already decoded frames cannot be stranded behind close()/cancel().
+    func drain() {
+        let batch = pending
+        pending.removeAll(keepingCapacity: true)
+        for (frame, stamp) in batch { report?(frame, stamp) }
     }
 
     func fail() {
@@ -239,6 +268,7 @@ final class M240Callbacks {
 
     func stop() {
         report = nil
+        pending.removeAll()
         lost = nil
     }
 
@@ -291,12 +321,14 @@ final class M240Device {
     }
 
     func seize(onReport: @escaping (M240Report) -> Void, onLost: @escaping () -> Void) -> Bool {
-        open(options: IOOptionBits(kIOHIDOptionsTypeSeizeDevice), report: onReport, lost: onLost)
+        open(options: IOOptionBits(kIOHIDOptionsTypeSeizeDevice), report: { frame, _ in onReport(frame) }, lost: onLost)
     }
 
-    fileprivate func open(options: IOOptionBits, report: @escaping (M240Report) -> Void, lost: @escaping () -> Void) -> Bool {
+    func drain() { callbacks?.drain() }
+
+    fileprivate func open(options: IOOptionBits, report: @escaping (M240Report, Double) -> Void, lost: @escaping () -> Void) -> Bool {
         guard Thread.isMainThread, callbacks == nil, valid, M240Hardware.targets() == [id] else { return false }
-        let channel = M240Callbacks(layout: layout, report: report, lost: lost)
+        let channel = M240Callbacks(layout: layout, timed: report, lost: lost)
         // Install the report buffer before opening so that IOKit can start
         // its input queue immediately when the exclusive claim takes effect.
         IOHIDDeviceSetDispatchQueue(device, .main)
@@ -308,14 +340,27 @@ final class M240Device {
             guard let context else { return }
             Unmanaged<M240Callbacks>.fromOpaque(context).takeUnretainedValue().fail()
         }, context)
-        IOHIDDeviceRegisterInputReportCallback(device, channel.buffer, M240Callbacks.capacity,
-            { context, result, _, type, id, bytes, length in
-                guard let context else { return }
-                let channel = Unmanaged<M240Callbacks>.fromOpaque(context).takeUnretainedValue()
-                guard result == kIOReturnSuccess, type == kIOHIDReportTypeInput,
-                      length >= 0, length <= M240Callbacks.capacity else { channel.fail(); return }
-                channel.receive(id: id, bytes: UnsafeBufferPointer(start: bytes, count: length))
-            }, context)
+        if options == 0 {
+            // Only the shared approach needs a hardware timestamp. Preserve the
+            // callback used on the physically validated exclusive path.
+            IOHIDDeviceRegisterInputReportWithTimeStampCallback(device, channel.buffer, M240Callbacks.capacity,
+                { context, result, _, type, id, bytes, length, ticks in
+                    guard let context else { return }
+                    let callback = Unmanaged<M240Callbacks>.fromOpaque(context).takeUnretainedValue()
+                    guard result == kIOReturnSuccess, type == kIOHIDReportTypeInput,
+                          length >= 0, length <= M240Callbacks.capacity else { callback.fail(); return }
+                    callback.receive(id: id, bytes: UnsafeBufferPointer(start: bytes, count: length), ticks: ticks)
+                }, context)
+        } else {
+            IOHIDDeviceRegisterInputReportCallback(device, channel.buffer, M240Callbacks.capacity,
+                { context, result, _, type, id, bytes, length in
+                    guard let context else { return }
+                    let channel = Unmanaged<M240Callbacks>.fromOpaque(context).takeUnretainedValue()
+                    guard result == kIOReturnSuccess, type == kIOHIDReportTypeInput,
+                          length >= 0, length <= M240Callbacks.capacity else { channel.fail(); return }
+                    channel.receive(id: id, bytes: UnsafeBufferPointer(start: bytes, count: length))
+                }, context)
+        }
         let claim = M240Claim.begin(exclusive: options != 0, buttonsUp: { buttonsUp },
                                     open: { IOHIDDeviceOpen(device, options) },
                                     close: { IOHIDDeviceClose(device, options) })
@@ -352,14 +397,12 @@ final class M240Device {
 final class M240Activity {
     private let device: M240Device
 
-    init?(id: UInt64, moved: @escaping (Int, Int) -> Void, lost: @escaping () -> Void) {
+    init?(id: UInt64, moved: @escaping (M240Report, Double) -> Void, lost: @escaping () -> Void) {
         guard let device = M240Device(id: id),
-              device.open(options: 0, report: { frame in
-                  if frame.dx != 0 || frame.dy != 0 { moved(frame.dx, frame.dy) }
-              }, lost: lost) else { return nil }
+              device.open(options: 0, report: moved, lost: lost) else { return nil }
         self.device = device
     }
 
     @discardableResult
-    func close() -> Bool { device.close() }
+    func close() -> Bool { device.drain(); return device.close() }
 }

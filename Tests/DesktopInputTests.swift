@@ -23,6 +23,9 @@ struct DesktopInputTests {
         pointerModifiers()
         m240Crossings(.left)
         m240Crossings(.right)
+        m240NaturalEntries(.left)
+        m240NaturalEntries(.right)
+        m240RoundTrips()
         m240ButtonsAndWheel()
         m240InputBounds()
         m240Coalescing()
@@ -508,6 +511,141 @@ struct DesktopInputTests {
         precondition(s.handleM240(dx: towardA * 8, dy: 0, buttons: 0, wheel: 0, now: 0.013) == [.leave])
         precondition(s.edgeFrame == nil && s.returnOverflow == 8)
         print("PASS: M240 \(side) shallow and diagonal returns, seam wheel and drag release")
+    }
+
+    static func m240NaturalEntries(_ side: DesktopSide) {
+        let towardA = side == .left ? 1 : -1
+        let screen = CaptureScreen(id: 2, frame: CGRect(x: -1920, y: 100, width: 1920, height: 1081),
+                                   bounds: CGRect(x: -1920, y: -280, width: 1920, height: 1081))
+        let edgeA: CGFloat = side == .left ? -1920 : -1
+        let edgeB: CGFloat = side == .left ? 1439 : 0
+        func point(_ inside: CGFloat, _ y: Int) -> Frame {
+            .desktop(.move(UInt16((edgeB - CGFloat(towardA) * inside).rounded()), UInt16(y)))
+        }
+        let tick = DesktopEdge.tickInterval
+        for returned in [nil, 1.0] as [TimeInterval?] {
+            var edge = DesktopEdge(side: side, returnedAt: returned, verifiedReentry: true)
+            func hit(_ distance: CGFloat, _ t: Int, buttons: Int = 0) -> CaptureScreen? {
+                let p = CGPoint(x: edgeA + CGFloat(towardA) * distance, y: 640)
+                return edge.reached(p, in: [screen], buttons: buttons, now: 1 + Double(t) * tick)
+            }
+            // The worker will independently require a fresh outward HID report.
+            precondition(hit(0, 0) == nil && hit(0, 1) == nil && hit(0, 2) == nil)
+            precondition(hit(2, 3) == nil && hit(0, 4) == screen && hit(0, 5) == nil)
+            precondition(hit(1, 6) == nil && hit(0, 7) == screen && hit(0, 8) == nil)
+            precondition(hit(2, 9) == nil && hit(0, 10, buttons: 1) == nil && hit(0, 11) == nil)
+        }
+        for step: CGFloat in [2, 3, 10, 802, 2047] {
+            // The crossing sample was already split on A. Only its remainder
+            // belongs in B's first frame. An empty next report cannot replay it.
+            let overflow = step - 2
+            var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side,
+                                  entry: .edge(overflow: overflow, remainingY: 0, gain: 1))
+            let depth = min(1439, overflow)
+            precondition(s.begin([]) == [point(depth, 450)])
+            precondition(s.handleM240(dx: 0, dy: 0, buttons: 0, wheel: 0, now: 0.001).isEmpty)
+            precondition(s.flush(now: 0.002).isEmpty && !s.movePending)
+            precondition(s.handleM240(dx: towardA * (Int(depth) + 1), dy: 0, buttons: 0, wheel: 0,
+                                      now: 0.003) == [.leave])
+            precondition(s.returnOverflow == 1 && s.returnPoint(on: screen).x == edgeA + CGFloat(towardA))
+        }
+        for dy in [-50, 50] {
+            // A uses 2/10 of both axes before reaching the midpoint of its
+            // 1081-point display. B gets 8 X and ±40 Y after height mapping.
+            var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side,
+                                  entry: .edge(overflow: 8, remainingY: CGFloat(4 * dy / 5), gain: 1))
+            precondition(s.begin([]) == [point(8, 450 + 4 * dy / 5)])
+            precondition(s.handleM240(dx: towardA * 6, dy: -4 * dy / 5, buttons: 0, wheel: 0,
+                                      now: 0.001) == [point(2, 450)])
+            precondition(s.handleM240(dx: towardA * 10, dy: dy, buttons: 0, wheel: 0,
+                                      now: 0.002) == [.leave])
+            precondition(s.edgeFrame == point(0, 450 + dy / 5))
+            let landing = s.returnPoint(on: screen)
+            precondition(s.returnOverflow == 8 && landing.x == edgeA + CGFloat(towardA * 8))
+            precondition(abs(landing.y - CGFloat(dy > 0 ? 312 : 208)) < 1e-6)
+        }
+        var clamped = DesktopStream(size: size, verticalFraction: 0.99, now: 0, side: side,
+                                    entry: .edge(overflow: 0, remainingY: 30, gain: 2))
+        precondition(clamped.begin([]) == [point(0, 900)])
+        precondition(clamped.handleM240(dx: -towardA, dy: -1, buttons: 0, wheel: 0, now: 0.001)
+                     == [point(2, 898)])
+        // Exact touches from shallow positions wait for a real overrun.
+        // Floating-point cancellation must not make this left/right dependent.
+        for gain: CGFloat in [0.6, 0.9, 1.1, 1.7] {
+            var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side,
+                                  entry: .edge(overflow: gain * 2, remainingY: 0, gain: gain))
+            _ = s.begin([])
+            precondition(s.handleM240(dx: towardA * 2, dy: 0, buttons: 0, wheel: 0, now: 0.001) == [point(0, 450)])
+            precondition(!s.closed && s.returnOverflow == nil)
+            precondition(s.handleM240(dx: towardA, dy: 0, buttons: 0, wheel: 0, now: 0.002) == [.leave])
+            precondition(s.returnOverflow == gain)
+            s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side,
+                              entry: .edge(overflow: gain * 50, remainingY: 0, gain: gain))
+            _ = s.begin([])
+            precondition(s.handleM240(dx: towardA * 50, dy: 4, buttons: 0, wheel: 0, now: 0.001) == [.leave])
+            precondition(s.returnOverflow == 0 && s.returnPoint(on: screen).x == edgeA)
+        }
+        print("PASS: M240 \(side) edge entries, rapid reentry, 0/1/large overflow and 2+8 in both directions")
+    }
+
+    static func m240RoundTrips() {
+        // Reproducible trajectories. The worker hands us the already scaled
+        // remainder. Subsequent reports and return motion are still raw.
+        var seed: UInt64 = 11123
+        func next(_ upper: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int(seed >> 32) % upper
+        }
+        var clippedAtTop = 0
+        for i in 0..<4096 {
+            let side: DesktopSide = i.isMultiple(of: 2) ? .left : .right
+            let towardA = side == .left ? 1 : -1
+            let aScale = 1 + next(2), bScale = 1 + next(2)
+            let aSize = CGSize(width: 3840 / aScale, height: 2160 / aScale)
+            let bSize = CGSize(width: 3024 / bScale, height: 1964 / bScale)
+            let originX = side == .left ? -aSize.width : 1440
+            let screen = CaptureScreen(id: 3, frame: CGRect(origin: CGPoint(x: originX, y: 100), size: aSize),
+                                       bounds: CGRect(origin: CGPoint(x: originX, y: 800 - aSize.height), size: aSize))
+            let gain = CGFloat(1 + next(12)) / 4
+            var depth = next(65), vertical = next(81) - 40
+            let fraction = CGFloat(1 + next(3)) / 4
+            var s = DesktopStream(size: bSize, verticalFraction: fraction, now: 0, side: side,
+                                  entry: .edge(overflow: CGFloat(depth) * gain, remainingY: CGFloat(vertical) * gain, gain: gain))
+            func expected() -> Frame {
+                let x = side == .left ? bSize.width - 1 - CGFloat(depth) * gain : CGFloat(depth) * gain
+                let y = fraction * (bSize.height - 1) + CGFloat(vertical) * gain
+                return .desktop(.move(UInt16(x.rounded()), UInt16(y.rounded())))
+            }
+            var sent = s.begin([])
+            precondition(sent == [expected()])
+            for j in 1...8 {
+                let dx = next(24), dy = next(9) - 4
+                depth += dx
+                vertical += dy
+                sent += s.handleM240(dx: -towardA * dx, dy: dy, buttons: 0, wheel: 0, now: Double(j) * 0.001)
+            }
+            sent += s.flush(now: 0.009)
+            precondition(sent.last == expected(), "coalesced displacement mismatch in trace \(i)")
+            precondition(!zip(sent, sent.dropFirst()).contains { $0 == $1 })
+            let extra = 1 + next(200), dy = next(81) - 40
+            let dx = depth + extra
+            precondition(s.handleM240(dx: towardA * dx, dy: dy, buttons: 0, wheel: 0, now: 0.010) == [.leave])
+            let bY = fraction * (bSize.height - 1) + CGFloat(vertical) * gain
+            let atSeam = bY + CGFloat(dy * depth) * gain / CGFloat(dx)
+            let yOnA = atSeam * (aSize.height - 1) / (bSize.height - 1)
+                + CGFloat(dy * extra) * gain / CGFloat(dx)
+            let expectedY = screen.bounds.minY + min(aSize.height - 1, max(0, yOnA))
+            let edgeA = side == .left ? screen.bounds.minX : screen.bounds.maxX - 1
+            let end = s.returnPoint(on: screen)
+            if yOnA < 0 {
+                precondition(end.y == screen.bounds.minY)
+                clippedAtTop += 1
+            }
+            precondition(end.x == edgeA + CGFloat(towardA * extra) * gain)
+            precondition(abs(end.y - expectedY) < 1e-6 && s.closed && !s.movePending)
+        }
+        precondition(clippedAtTop > 0)
+        print("PASS: 4096 seeded M240 bidirectional trips with sub-point gain, mixed scales and coalesced reports")
     }
 
     static func m240ButtonsAndWheel() {

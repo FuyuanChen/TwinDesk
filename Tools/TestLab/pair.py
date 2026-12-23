@@ -9,6 +9,9 @@ import subprocess
 import sys
 import time
 
+SIGNAL_CASES = frozenset(("stall", "kill-a", "kill-b", "silent-a"))
+NO_FORCE = os.environ.get("LAB_NO_FORCE") == "1"
+
 
 class Peer:
     def __init__(self, binary, role, port):
@@ -50,6 +53,8 @@ class Peer:
             raise RuntimeError(f"{self.role}: abnormal exit")
 
     def pause(self):
+        if NO_FORCE:
+            raise RuntimeError("signal disabled")
         self.p.send_signal(signal.SIGSTOP)
         _, status = os.waitpid(self.p.pid, os.WUNTRACED)
         if not os.WIFSTOPPED(status):
@@ -60,6 +65,8 @@ class Peer:
         return self.expect("RSS")
 
     def kill(self):
+        if NO_FORCE:
+            raise RuntimeError("signal disabled")
         if self.p.poll() is None:
             self.p.kill()
         self.p.wait(timeout=3)
@@ -127,6 +134,9 @@ def loopback_port():
 
 
 def play(binary, scenario, seconds):
+    if NO_FORCE and scenario in SIGNAL_CASES:
+        print("SKIP: --no-force excludes " + scenario)
+        sys.exit(77)
     port = loopback_port()
     code = f"{secrets.randbelow(1_000_000):06}"
     b = Peer(binary, "B", port)
@@ -185,9 +195,19 @@ def play(binary, scenario, seconds):
                 raise RuntimeError("unknown scenario")
             print(f"METRIC fault_to_exit {(time.monotonic() - start) * 1000:.1f} ms")
     finally:
-        if a:
-            a.kill()
-        b.kill()
+        if NO_FORCE:
+            # ProcessPeer exits on EOF. Close both control channels before
+            # waiting and continue to drain output until the peers exit.
+            peers = (a, b) if a else (b,)
+            for peer in peers:
+                peer.p.stdin.close()
+                peer.p.stdin = None
+            for peer in peers:
+                peer.p.communicate()
+        else:
+            if a:
+                a.kill()
+            b.kill()
     print("PASS: two processes, loopback TLS, " + scenario)
 
 

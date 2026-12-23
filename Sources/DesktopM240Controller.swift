@@ -21,6 +21,16 @@ final class M240Controller {
     private var link: M240Channel?
     private var timer: Timer?
     private var ready = false
+    private var rearming = false
+    private var retryDelay = 0.25
+    private var requireExclusive = false
+    private var lastButtons: UInt8 = 0
+    private(set) var approach = [M240Packet]()
+    private(set) var suppressedTail = 0
+    var clippedPush: (() -> Void)?
+    var landingStatus: String?
+    static let preferenceChanged = Notification.Name("TwinDeskM240PreferenceChanged")
+    var waitingLocally: Bool { requireExclusive && !isReady }
     private var lastResponse = 0.0
     private var retryAt = 0.0
     private var serial: UInt32 = 0
@@ -42,9 +52,15 @@ final class M240Controller {
         get { defaults.bool(forKey: enableKey) }
         set {
             defaults.set(newValue, forKey: enableKey)
-            if !newValue { lastAttempt = nil }
+            if !newValue {
+                lastAttempt = nil
+                landingStatus = nil
+                requireExclusive = false
+                retryDelay = 0.25
+            }
             retryAt = 0
             reconcile()
+            NotificationCenter.default.post(name: Self.preferenceChanged, object: self)
         }
     }
     var reverseWheel: Bool {
@@ -91,15 +107,16 @@ final class M240Controller {
             return
         }
         guard !waitingForExit, now >= retryAt else { return }
-        retryAt = now + 3
+        retryAt = now + (requireExclusive ? 1 : 3)
         guard M240Hardware.access == "granted" else {
-            status = "普通模式 · 等待输入监控权限"
+            status = requireExclusive ? "保留在 A · 等待输入监控权限" : "普通模式 · 等待输入监控权限"
             return
         }
         guard M240Hardware.targets().count == 1 else {
-            status = "普通模式 · 需连接一只匹配的 M240 B"
+            status = requireExclusive ? "保留在 A · 等待唯一匹配的 M240 B" : "普通模式 · 需连接一只匹配的 M240 B"
             return
         }
+        requireExclusive = true
         start()
     }
 
@@ -116,11 +133,19 @@ final class M240Controller {
         process.qualityOfService = .userInteractive
         process.standardInput = handle
         process.standardOutput = FileHandle.nullDevice
+        // Exit notification closes the tap without waiting for the next ping.
+        // A late notification from a previous generation cannot stop its replacement.
+        process.terminationHandler = { [weak self] finished in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.child === finished else { return }
+                self.fail()
+            }
+        }
         do { try process.run() } catch { return fail() }
         child = process
         link = socket
         lastResponse = now
-        status = "普通模式 · 正在准备 M240 B"
+        status = "保留在 A · 正在准备 M240 B"
         socket.listen { [weak self, weak socket] packet in
             guard let self, let socket, self.link === socket else { return }
             guard let packet else { return self.fail() }
@@ -133,13 +158,36 @@ final class M240Controller {
         lastResponse = now
         switch packet.op {
         case .ready:
+            guard !active, packet.serial == (rearming ? serial : 0) else { return fail() }
+            rearming = false
             ready = true
             status = "M240 B 已就绪 · 等待跨屏"
+        case .push:
+            let pending = clippedPush
+            clippedPush = nil
+            if !active && isReady && now - packet.stamp < 0.1 { pending?() }
+        case .quiet:
+            if active && packet.serial == serial { status = "独占中 · 正在等待首次移动，可按 Esc 返回" }
+        case .expired:
+            guard active && packet.serial == serial else { return }
+            let callback = lost
+            receive = nil
+            lost = nil
+            ready = false
+            rearming = true
+            lastAttempt = "两分钟未收到首份鼠标数据，已释放"
+            status = "保留在 A · 正在恢复监听"
+            callback?()
         case .pong: break
         case .motion:
             guard packet.serial == serial, let receive else { return }
             guard now - packet.stamp < 0.25 else { return fail() }
-            receivedReport = true
+            if !receivedReport {
+                status = "正在使用 M240 B 独占模式"
+                retryDelay = 0.25
+                receivedReport = true
+            }
+            lastButtons = packet.report.buttons
             receive(packet.report)
         default: fail()
         }
@@ -151,8 +199,9 @@ final class M240Controller {
         } else if !ready && child != nil {
             lastAttempt = "上次准备失败，请检查输入监控或鼠标连接"
         }
-        retryAt = now + 5
-        stop("普通模式 · M240 B 暂不可用")
+        retryAt = now + retryDelay
+        retryDelay = min(4, retryDelay * 2)
+        stop("保留在 A · 正在重新准备 M240 B")
     }
 
     private func stop(_ reason: String) {
@@ -160,6 +209,9 @@ final class M240Controller {
         receive = nil
         lost = nil
         ready = false
+        rearming = false
+        clippedPush = nil
+        approach.removeAll(keepingCapacity: true)
         status = reason
         let socket = link
         link = nil
@@ -171,10 +223,16 @@ final class M240Controller {
             // only our own unreaped Process, never a PID from an IPC message.
             if task.isRunning {
                 retiring = task
-                task.terminate()
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) {
+                // Give the normal stop packet a chance to close HID cleanly.
+                #if !LAB_NO_FORCE
+                let queue = DispatchQueue.global(qos: .userInitiated)
+                queue.asyncAfter(deadline: .now() + 0.10) {
+                    if task.isRunning { task.terminate() }
+                }
+                queue.asyncAfter(deadline: .now() + 0.25) {
                     if task.isRunning { _ = kill(task.processIdentifier, SIGKILL) }
                 }
+                #endif
             }
         }
         callback?()
@@ -186,7 +244,12 @@ final class M240Controller {
         let deadline = now + timeout
         while let packet = link.next(until: deadline) {
             lastResponse = now
-            if packet.op == .pong { continue }
+            if packet.op == .pong || packet.op == .push || packet.op == .quiet { continue }
+            if packet.op == .sample && command.op == .acquire {
+                guard packet.serial == command.serial, approach.count < 32 else { return nil }
+                approach.append(packet)
+                continue
+            }
             // The worker may already have dispatched another HID report
             // before it receives release. Only its displacement belongs to A.
             if packet.op == .motion && command.op == .release {
@@ -203,17 +266,29 @@ final class M240Controller {
     func begin(direction: Int, report: @escaping (M240Report) -> Void, interrupted: @escaping () -> Void) -> M240Entry {
         guard !waitingForExit, !active else { return .skip }
         guard enabled else { return .ordinary }
+        if rearming, let link {
+            // A second crossing can beat the asynchronous ready callback.
+            // Wait only on actual reentry, never on the return warp.
+            let deadline = now + 0.035
+            while rearming, let next = link.next(until: deadline) { handle(next) }
+        }
         guard isReady else {
-            // Never start ordinary capture during the short worker handshake.
-            if child != nil { return .skip }
+            // Once a matching device was found, never fall back to the
+            // ordinary cursor path until the user explicitly opts out.
+            if child != nil || requireExclusive { return .skip }
             lastAttempt = "上次跨屏使用了普通模式"
             return .ordinary
         }
+        clippedPush = nil
+        approach.removeAll(keepingCapacity: true)
         serial = serial == UInt32.max ? 1 : serial + 1
         let request = M240Packet(.acquire, serial, M240Report(dx: direction, dy: 0, buttons: 0, wheel: 0))
         switch exchange(request, timeout: 0.080) {
         case .granted:
             receivedReport = false
+            suppressedTail = 0
+            lastButtons = 0
+            landingStatus = nil
             receive = report
             lost = interrupted
             lastAttempt = nil
@@ -225,34 +300,43 @@ final class M240Controller {
         default:
             lastAttempt = "上次独占申请失败，已留在 A"
             // Do not enter a second capture while a late grant might exist.
-            // Subsequent crossings use the compatibility path during retry.
+            // Stay on A until a newly prepared worker acknowledges readiness.
             fail()
             return .skip
         }
     }
 
     @discardableResult
-    func end() -> CGPoint {
+    func end(pushDirection: Int = 0) -> CGPoint {
         guard active else { return .zero }
         receive = nil
         lost = nil
         var delta = CGPoint.zero
-        let response = exchange(M240Packet(.release, serial), timeout: 0.060) { report in
+        let request = M240Packet(.release, serial, M240Report(dx: pushDirection, dy: 0, buttons: 0, wheel: 0))
+        let response = exchange(request, timeout: 0.060) { report in
+            // A click that arrived after deciding to leave has no verified
+            // target. Do not post it to an arbitrary A window or back to B.
+            if report.buttons != lastButtons || report.wheel != 0 { suppressedTail += 1 }
+            lastButtons = report.buttons
             delta.x += CGFloat(report.dx)
             delta.y += CGFloat(report.dy)
         }
-        guard response == .released else {
+        guard response == .released || response == .expired else {
             lastAttempt = "上次释放未确认，已停止工作进程"
             fail()
             return .zero
         }
         lastAttempt = receivedReport ? "上次独占已释放" : "上次独占已释放，未收到鼠标数据"
-        status = "M240 B 已就绪 · 等待跨屏"
+        if suppressedTail > 0 { lastAttempt = "已释放 · 为避免误操作，已忽略交接中的 \(suppressedTail) 份按键或滚轮报告" }
+        ready = false
+        rearming = true
+        status = "保留在 A · 正在恢复监听"
         return delta
     }
 
     deinit {
         timer?.invalidate()
-        if let child, child.isRunning { child.terminate() }
+        link?.send(M240Packet(.stop))
+        link?.close()
     }
 }

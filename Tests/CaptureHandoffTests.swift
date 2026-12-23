@@ -96,10 +96,11 @@ final class DesktopCapsLock {
 
 final class DesktopEdgeWatcher {
     static weak var current: DesktopEdgeWatcher?
+    var crossing = M240Travel()
     let outerScreen: CaptureScreen
     let reached: (DesktopEdgeWatcher, CaptureScreen) -> Void
     init(side: DesktopSide, screens: [CaptureScreen], returnedAt: TimeInterval?,
-         reached: @escaping (DesktopEdgeWatcher, CaptureScreen) -> Void) {
+         verifiedReentry: Bool = false, reached: @escaping (DesktopEdgeWatcher, CaptureScreen) -> Void) {
         // The primary display can have an internal seam on either side.
         outerScreen = screens.min {
             side == .left ? $0.frame.minX < $1.frame.minX : $0.frame.maxX > $1.frame.maxX
@@ -246,8 +247,17 @@ final class DesktopEdgeWatcher {
         Device.mouseLocation = CGPoint(x: isLeft ? frame.minX : frame.maxX - 1, y: frame.midY)
         Device.position = CGPoint(x: isLeft ? bounds.minX : bounds.maxX - 1, y: bounds.midY)
         let entry = Device.position
-        if mode == "left" || mode == "right" || mode == "tail" {
+        if ["left", "right", "tail", "tailInputs", "ten", "tenLeft", "exactPush"].contains(mode) {
+            // Two points left on A. Inject a real stamped shared packet
+            // over the private socket, followed by exclusive reports.
+            let now = ProcessInfo.processInfo.systemUptime
+            let previous = CGPoint(x: Device.mouseLocation.x + (isLeft ? 2 : -2), y: frame.midY)
+            watcher.crossing.observe(previous, side: side, screens: [screen], buttons: 0, time: now - 0.024)
+            watcher.crossing.observe(Device.mouseLocation, side: side, screens: [screen], buttons: 0, time: now)
             watcher.reached(watcher, screen)
+            let depth = mode.hasPrefix("ten") || mode == "exactPush" ? 8 : 20
+            precondition(session.frames.first == .desktop(.move(UInt16(isLeft ? 1439 - depth : depth), 451)),
+                         "unexpected first frame \(mode) \(session.frames)")
         } else {
             capture.enter()
         }
@@ -255,22 +265,40 @@ final class DesktopEdgeWatcher {
         precondition(Device.currentPanel == nil && Device.position == entry && Device.pins.isEmpty)
         precondition(!Device.quartzHide && Device.temporaryHide)
         switch mode {
-        case "left", "right":
+        case "left", "right", "ten", "tenLeft":
             waitFor(!capture.engaged)
             precondition(Device.returns.count == 1 && Device.position.x == entry.x + (isLeft ? 8 : -8),
                          "mode=\(mode) active=\(Device.stillValid(screen)) entry=\(entry) returns=\(Device.returns) frames=\(session.frames) fail=\(failures)")
             precondition(session.receiverPosition?.x == (isLeft ? 1439 : 0))
             precondition(abs(Device.position.y - entry.y - 20) < 0.0001)
-        case "tail":
+        case "exactPush":
+            waitFor(changes == [true, false, true])
+            precondition(controller.active && capture.engaged && Device.temporaryHide)
+            precondition(Device.position == entry && Device.returns == [entry])
+            precondition(session.frames.suffix(2) == [.leave, .desktop(.move(10, 451))])
+            capture.returnLocal()
+            precondition(changes == [true, false, true, false] && !controller.active && !capture.engaged)
+            precondition(session.frames.filter { $0 == .leave }.count == 2)
+            precondition(failures.isEmpty && !Device.temporaryHide && Device.currentPanel == nil)
+            capture.stop()
+            return
+        case "tail", "tailInputs":
             waitFor(!capture.engaged)
             precondition(Device.returns.count == 1 && Device.position.x == entry.x - 15)
             precondition(abs(Device.position.y - entry.y - 23) < 0.0001)
+            precondition(controller.suppressedTail == (mode == "tailInputs" ? 2 : 0))
+            for frame in session.frames {
+                if case .desktop(.button) = frame { fatalError("late click sent to B") }
+                if case .desktop(.scroll) = frame { fatalError("late scroll sent to B") }
+            }
         case "drift":
             Device.position.y += 17
             waitFor(!capture.engaged)
             precondition(Device.returns.isEmpty && Device.position.y == entry.y + 17)
         case "escape":
             Device.tap?.finish(.returnLocal)
+            capture.returnLocal()
+            capture.returnLocal()
         case "trackpad":
             let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
                                mouseCursorPosition: entry, mouseButton: .left)!
@@ -320,7 +348,12 @@ final class DesktopEdgeWatcher {
                 }
             }
             m240(.right, mode: "tail")
-            print("PASS: 13 M240 sessions, real IPC, no overlay, temporary hide, 2+8 plus queued deltas, Esc, local takeover, unplug and settings")
+            m240(.right, mode: "tailInputs")
+            m240(.right, mode: "ten")
+            m240(.left, mode: "tenLeft")
+            m240(.right, mode: "exactPush")
+            print("PASS: exact seam return and immediate outward reentry from a stationary A cursor")
+            print("PASS: 16 M240 sessions, real IPC, no overlay, temporary hide, 2+8 plus queued deltas, Esc, local takeover, unplug and settings")
             precondition(!NSApp.isActive)
             return
         }

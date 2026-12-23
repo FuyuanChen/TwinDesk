@@ -8,6 +8,7 @@ struct M240Report: Equatable {
 }
 
 enum M240Hardware {
+    static var rounds = 0
     static var access = "granted"
     static var ids: [UInt64] = [7]
     static func targets() -> [UInt64] { ids }
@@ -15,12 +16,18 @@ enum M240Hardware {
 }
 
 final class M240Activity {
-    init?(id: UInt64, moved: @escaping (Int, Int) -> Void, lost: @escaping () -> Void) {
+    init?(id: UInt64, moved: @escaping (M240Report, Double) -> Void, lost: @escaping () -> Void) {
         guard id == 7 else { return nil }
-        let sign = M240Hardware.fixture == "left" ? -1 : 1
-        if M240Hardware.fixture == "late" {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.006) { moved(sign, 1) }
-        } else { moved(sign, 1) }
+        let sign = ["left", "tenLeft"].contains(M240Hardware.fixture) ? -1 : 1
+        func approach() {
+            let travel = ["left", "right", "tail", "tailInputs"].contains(M240Hardware.fixture)
+            let ten = M240Hardware.fixture.hasPrefix("ten") || M240Hardware.fixture == "exactPush"
+            let frame = M240Report(dx: sign * (ten ? 10 : travel ? 22 : 1), dy: travel || ten ? 0 : 1, buttons: 0, wheel: 0)
+            moved(frame, ProcessInfo.processInfo.systemUptime)
+        }
+        if M240Hardware.fixture == "late" || (M240Hardware.fixture == "exactPush" && M240Hardware.rounds > 0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.006) { approach() }
+        } else { approach() }
     }
     @discardableResult func close() -> Bool { true }
 }
@@ -29,24 +36,44 @@ final class M240Device {
     private(set) var valid = true
     init?(id: UInt64) { if id != 7 { return nil } }
 
+    func drain() {}
+
     func seize(onReport: @escaping (M240Report) -> Void, onLost: @escaping () -> Void) -> Bool {
         let mode = M240Hardware.fixture
+        M240Hardware.rounds += 1
         if mode == "refuse" { return false }
         if mode == "stuckOpen" { signal(SIGTERM, SIG_IGN); raise(SIGSTOP) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.006) { [weak self] in
             guard self?.valid == true else { return }
             switch mode {
+            case "delayed":
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5.25) { [weak self] in
+                    if self?.valid == true { onReport(M240Report(dx: 3, dy: 4, buttons: 0, wheel: 0)) }
+                }
             case "unplug": onLost()
             case "crash": exit(71)
             case "hang": signal(SIGTERM, SIG_IGN); raise(SIGSTOP)
             case "idle", "drift", "trackpad", "settings", "escape": break
-            case "left", "right", "tail":
+            case "exactPush":
+                if M240Hardware.rounds == 1 {
+                    onReport(M240Report(dx: 22, dy: 0, buttons: 0, wheel: 0))
+                    onReport(M240Report(dx: -30, dy: 0, buttons: 0, wheel: 0))
+                }
+            case "ten", "tenLeft":
+                let sign = mode == "tenLeft" ? 1 : -1
+                onReport(M240Report(dx: 6 * sign, dy: 0, buttons: 0, wheel: 0))
+                onReport(M240Report(dx: 10 * sign, dy: 20, buttons: 0, wheel: 0))
+            case "left", "right", "tail", "tailInputs":
                 let sign = mode == "left" ? 1 : -1
                 onReport(M240Report(dx: 18 * sign, dy: 0, buttons: 0, wheel: 0))
                 onReport(M240Report(dx: 10 * sign, dy: 20, buttons: 0, wheel: 0))
-                if mode == "tail" {
+                if mode == "tail" || mode == "tailInputs" {
                     onReport(M240Report(dx: -3, dy: 1, buttons: 0, wheel: 0))
                     onReport(M240Report(dx: -4, dy: 2, buttons: 0, wheel: 0))
+                    if mode == "tailInputs" {
+                        onReport(M240Report(dx: 0, dy: 0, buttons: 1, wheel: 1))
+                        onReport(M240Report(dx: 0, dy: 0, buttons: 0, wheel: 0))
+                    }
                 }
             default:
                 onReport(M240Report(dx: -2048, dy: 2047, buttons: 7, wheel: -128))

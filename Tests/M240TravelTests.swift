@@ -1,0 +1,243 @@
+// Pure, deterministic cursor / HID timelines. Never touches a device, installs
+// an event tap, starts a worker or posts input to the system.
+import AppKit
+
+@main
+struct M240TravelTests {
+    struct Rig {
+        let side: DesktopSide
+        let screen: CaptureScreen
+        let size: CGSize
+        var sign: Int { side == .left ? -1 : 1 }
+
+        init(_ side: DesktopSide, source: CGSize = CGSize(width: 1920, height: 1081),
+             target: CGSize = CGSize(width: 1440, height: 901)) {
+            self.side = side
+            size = target
+            let x = side == .left ? -source.width : 1512
+            screen = CaptureScreen(id: 7, frame: CGRect(origin: CGPoint(x: x, y: 75), size: source),
+                                   bounds: CGRect(origin: CGPoint(x: x, y: 907 - source.height), size: source))
+        }
+
+        func point(_ distance: CGFloat, _ y: CGFloat) -> CGPoint {
+            let edge = side == .left ? screen.frame.minX : screen.frame.maxX - 1
+            // The observed system point is clipped on both axes even
+            // when the shared HID report still carries the uncut delta.
+            let clippedY = min(screen.frame.height - 1, max(0, y))
+            return CGPoint(x: edge - CGFloat(sign) * distance, y: screen.frame.maxY - clippedY)
+        }
+
+        func history(_ ticks: [(Double, CGFloat, CGFloat)]) -> M240Travel {
+            var history = M240Travel()
+            for (stamp, distance, y) in ticks {
+                history.observe(point(distance, y), side: side, screens: [screen], buttons: 0, time: stamp)
+            }
+            return history
+        }
+
+        func sample(_ stamp: Double, _ outward: Int, _ down: Int = 0, buttons: UInt8 = 0,
+                    wheel: Int = 0, op: M240Packet.Op = .sample) -> M240Packet {
+            let report = M240Report(dx: sign * outward, dy: down, buttons: buttons, wheel: wheel)
+            let packet = M240Packet(op, 17, report, stamp: stamp)
+            let decoded = M240Packet(packet.bytes)!
+            precondition(decoded.stamp == stamp && decoded.report == report && decoded.serial == 17)
+            return decoded
+        }
+
+        func frame(_ depth: CGFloat, _ y: CGFloat) -> Frame {
+            let x = side == .left ? size.width - 1 - depth : depth
+            let wireX = UInt16(min(size.width - 1, max(0, x)).rounded())
+            let wireY = UInt16(min(size.height - 1, max(0, y)).rounded())
+            return .desktop(.move(wireX, wireY))
+        }
+
+        @discardableResult
+        func first(_ landing: M240Travel.Landing, _ depth: CGFloat, _ y: CGFloat,
+                   trace: Int = -1, line: UInt = #line) -> DesktopStream {
+            var stream = DesktopStream(size: size, verticalFraction: landing.fraction, now: 1,
+                                       side: side, entry: landing.entry)
+            let sent = stream.begin([])
+            precondition(sent == [frame(depth, y)] && Frame(sent[0].data) == sent[0],
+                         "wrong first frame at line \(line), trace \(trace)")
+            precondition(stream.flush(now: 1.001).isEmpty && !stream.movePending)
+            return stream
+        }
+    }
+
+    static func split(_ rig: Rig) {
+        // The first 10 counts end at the last inside sample (the anchor).
+        // Only the next report can contribute to the first B frame.
+        let history = rig.history([(0.100, 12, 540), (0.108, 2, 540), (0.116, 0, 540)])
+        for step in [2, 3, 10, 1024, 2047] {
+            let samples = [rig.sample(0.100, 24), rig.sample(0.108, 10), rig.sample(0.112, step)]
+            let landing = history.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 540),
+                                          samples: samples, now: 0.120)
+            let depth = CGFloat(step - 2)
+            precondition(landing.measured && landing.gain == 1 && landing.overflow == depth)
+            precondition(landing.fraction == 0.5 && landing.remainingY == 0)
+            var stream = rig.first(landing, depth, 450)
+            if step == 10 {
+                precondition(stream.handleM240(dx: -rig.sign * 6, dy: 0, buttons: 0, wheel: 0,
+                                               now: 1.002) == [rig.frame(2, 450)])
+                precondition(stream.handleM240(dx: -rig.sign * 10, dy: 0, buttons: 0, wheel: 0,
+                                               now: 1.003) == [.leave])
+                precondition(stream.returnOverflow == 8)
+                precondition(stream.returnPoint(on: rig.screen).x == rig.point(8, 540).x)
+            }
+        }
+        for direction in [-1, 1] {
+            // The last inside point is 5 pt from the seam. The next 3 pt
+            // stay on A, then 2/10 of a diagonal lands exactly at mid-height.
+            let d = CGFloat(direction)
+            let history = rig.history([(0.108, 5, 540 - 13 * d), (0.116, 0, 540 + 40 * d)])
+            let samples = [rig.sample(0.109, 3, 3 * direction), rig.sample(0.112, 10, 50 * direction),
+                           rig.sample(0.117, 0, -5 * direction), rig.sample(0.118, 7, 2 * direction)]
+            let landing = history.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 540 + 37 * d),
+                                          samples: samples, now: 0.120)
+            precondition(landing.measured && landing.fraction == 0.5 && landing.overflow == 15)
+            precondition(landing.remainingY == 37 * d && landing.gain == 1)
+            var stream = rig.first(landing, 15, 450 + 37 * d)
+            precondition(stream.handleM240(dx: rig.sign, dy: -direction, buttons: 0, wheel: 0,
+                                           now: 1.002) == [rig.frame(16, 450 + 36 * d)])
+        }
+        print("PASS: M240 \(rig.side) anchored 2+8 both ways, exact/one/fast, diagonal and queued shared motion")
+    }
+
+    static func rejectsAmbiguity(_ rig: Rig) {
+        let history = rig.history([(0.100, 2, 270), (0.108, 0, 270)])
+        let crossing = rig.sample(0.104, 10)
+        func reject(_ packets: [M240Packet], _ h: M240Travel = history, now: Double = 0.110,
+                    line: UInt = #line) {
+            let landing = h.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 270),
+                                    samples: packets, now: now)
+            precondition(!landing.measured && landing.overflow == 0 && landing.remainingY == 0 &&
+                         landing.gain == 1 && landing.fraction == 0.25, "unsafe replay at line \(line)")
+            rig.first(landing, 0, 225)
+        }
+        reject([])
+        reject([rig.sample(0.100, 10)]) // Already accounted for by the anchor.
+        reject([rig.sample(0.104, 1)])  // Too short to explain reaching the edge.
+        reject([rig.sample(0.101, -2), crossing])
+        reject([crossing, rig.sample(0.106, -3)]) // Direction changed before the exclusive grant.
+        reject([crossing, crossing])
+        reject([crossing, M240Packet(.sample, 18, crossing.report, stamp: 0.106)])
+        let push = M240Travel(returnedAt: 0.103)
+        reject([crossing, crossing], push)
+        reject([rig.sample(0.102, 10)], push)
+        let fromSeam = push.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 274),
+                                    samples: [rig.sample(0.104, 10, 4)], now: 0.110)
+        precondition(fromSeam.measured && fromSeam.overflow == 10 && fromSeam.remainingY == 4)
+        rig.first(fromSeam, 10, 229)
+        reject([crossing, rig.sample(0.104, 2)])
+        reject([crossing, rig.sample(0.102, 2)])
+        reject([crossing, rig.sample(0.111, 2)])
+        reject([rig.sample(0.104, 10, buttons: 1)])
+        reject([rig.sample(0.104, 10, wheel: -1)])
+        reject([rig.sample(0.104, 10, op: .motion)])
+        reject([crossing], now: 0.105) // Resolution predates the last cursor poll.
+        reject([crossing], now: 0.210)
+        reject([crossing], rig.history([(0.100, 2, 270), (0.126, 0, 270)]))
+        reject([crossing], rig.history([(0.100, 2, 270), (0.100, 0, 270)]))
+        reject([crossing], rig.history([(0.100, 2, 270), (0.108, 1, 270)]))
+        reject([crossing], rig.history([(0.108, 0, 270)]))
+        let burst = (1...33).map { rig.sample(0.100 + Double($0) / 4_000, 2) }
+        reject(burst)
+        var drag = history
+        drag.observe(rig.point(0, 270), side: rig.side, screens: [rig.screen], buttons: 1, time: 0.109)
+        reject([crossing], drag)
+        let other = CaptureScreen(id: 8, frame: rig.screen.frame, bounds: rig.screen.bounds)
+        var switched = rig.history([(0.100, 2, 270)])
+        switched.observe(rig.point(0, 270), side: rig.side, screens: [other], buttons: 0, time: 0.108)
+        reject([crossing], switched)
+        var idle = history
+        for i in 1...16 {
+            idle.observe(rig.point(0, 270), side: rig.side, screens: [rig.screen], buttons: 0,
+                         time: 0.108 + Double(i) / 1_000)
+        }
+        reject([crossing], idle, now: 0.130)
+        print("PASS: M240 \(rig.side) no replay from duplicates, stale, reversed, malformed or mismatched timelines")
+    }
+
+    static func badCalibration(_ rig: Rig) {
+        func oneToOne(_ history: M240Travel, _ pre: [M240Packet], line: UInt = #line) {
+            let landing = history.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 540),
+                                          samples: pre + [rig.sample(0.112, 10)], now: 0.120)
+            precondition(landing.measured && landing.gain == 1 && landing.overflow == 8,
+                         "invalid gain at line \(line)")
+            rig.first(landing, 8, 450)
+        }
+        let history = rig.history([(0.100, 22, 540), (0.108, 2, 540), (0.116, 0, 540)])
+        oneToOne(history, [rig.sample(0.104, 4)]) // Excessive gain
+        oneToOne(history, [rig.sample(0.104, 50)])
+        oneToOne(history, [rig.sample(0.104, 10, 10)]) // Direction does not fit
+        oneToOne(history, [rig.sample(0.103, -1), rig.sample(0.105, 11)])
+        // The endpoints suggest gain 2, but all movement in the middle
+        // of the gesture arrived before the first observed report.
+        oneToOne(rig.history([(0.100, 22, 540), (0.104, 4, 540), (0.108, 2, 540), (0.116, 0, 540)]),
+                 [rig.sample(0.106, 10)])
+        print("PASS: M240 \(rig.side) rejects implausible and inconsistent acceleration estimates")
+    }
+
+    static func randomFirstFrames() {
+        var seed: UInt64 = 0x1_1_1_23
+        func random(_ top: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int(seed >> 32) % top
+        }
+        let gains: [CGFloat] = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5]
+        for i in 0..<4096 {
+            let a = 1 + random(2), b = 1 + random(2)
+            let rig = Rig(i.isMultiple(of: 2) ? .left : .right,
+                          source: CGSize(width: 3840 / a, height: 2160 / a),
+                          target: CGSize(width: 3024 / b, height: 1964 / b))
+            let gain = gains[random(gains.count)]
+            let fraction = CGFloat(1 + random(3)) / 4
+            let seam = fraction * (rig.screen.frame.height - 1)
+            // Generate a known crossing point, then construct the prior
+            // cursor polls backwards. Expected B position comes from the
+            // unconsumed suffix and does not depend on the solver.
+            let approach = 1 + random(6), before = 1 + random(15), after = random(96)
+            let slope = random(5) - 2, initialY = random(17) - 8
+            let distance = CGFloat(approach + before) * gain
+            let y = seam - CGFloat(before * slope + initialY) * gain
+            let ticks: [(Double, CGFloat, CGFloat)] = [
+                (0.100, distance + 16 * gain, y - 4 * gain),
+                (0.108, distance, y),
+                (0.116, 0, seam + CGFloat(after * slope) * gain)
+            ]
+            var packets = [rig.sample(0.104, 16, 4), rig.sample(0.109, approach, initialY),
+                           rig.sample(0.112, before + after, (before + after) * slope)]
+            var depth = after, tailY = after * slope
+            for j in 0..<random(5) {
+                let x = random(16), dy = random(21) - 10
+                packets.append(rig.sample(0.117 + Double(j) / 1_000, x, dy))
+                depth += x
+                tailY += dy
+            }
+            let current = rig.point(0, seam + CGFloat(tailY) * gain)
+            let landing = rig.history(ticks).resolve(side: rig.side, on: rig.screen,
+                                                     at: current, samples: packets, now: 0.125)
+            precondition(landing.measured && landing.gain == gain && landing.fraction == fraction,
+                         "bad calibration or seam in trace \(i)")
+            let expectedX = CGFloat(depth) * gain
+            let rawY = fraction * (rig.size.height - 1) + CGFloat(tailY) * gain
+            let expectedY = min(rig.size.height - 1, max(0, rawY))
+            precondition(landing.overflow == expectedX && landing.remainingY == CGFloat(tailY) * gain)
+            var stream = rig.first(landing, expectedX, expectedY, trace: i)
+            let next = stream.handleM240(dx: 4 * rig.sign, dy: -2, buttons: 0, wheel: 0, now: 1.002)
+            precondition(next == [rig.frame(expectedX + 4 * gain, expectedY - 2 * gain)],
+                         "duplicate or dropped first exclusive move in trace \(i)")
+        }
+        print("PASS: 4096 seeded M240 shared histories to first wire frame and first exclusive report")
+    }
+
+    static func main() {
+        for side: DesktopSide in [.left, .right] {
+            let rig = Rig(side)
+            split(rig)
+            rejectsAmbiguity(rig)
+            badCalibration(rig)
+        }
+        randomFirstFrames()
+    }
+}

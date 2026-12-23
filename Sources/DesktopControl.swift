@@ -109,6 +109,20 @@ final class DesktopControl {
     }
 
     func enter() { capture?.enter() }
+
+    func returnLocal() {
+        #if LAB_TESTING
+        if isLoopbackTest {
+            guard session.role == .sender, testEngaged else { return }
+            testEngaged = false
+            session.send(.leave)
+            updateStatus(false)
+            return
+        }
+        #endif
+        capture?.returnLocal()
+    }
+
     func setBackgroundEnabled(_ enabled: Bool) {
         guard backgroundEnabled != enabled else { return }
         backgroundEnabled = enabled

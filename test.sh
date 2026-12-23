@@ -3,8 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 d="$(mktemp -d "${TMPDIR:-/tmp}/TwinDeskTest.XXXXXXXX")"
 trap 'rm -rf -- "$d"' EXIT
+flags=(-swift-version 5 -warnings-as-errors)
+if [[ "${LAB_NO_FORCE:-0}" == 1 ]]; then flags+=(-D LAB_NO_FORCE); fi
 compile() {
-    /usr/bin/xcrun swiftc -swift-version 5 -warnings-as-errors -module-cache-path "${LAB_MODULE_CACHE:-$d/cache}" -target "$(uname -m)-apple-macos13.0" "$@"
+    /usr/bin/xcrun swiftc "${flags[@]}" -module-cache-path "${LAB_MODULE_CACHE:-$d/cache}" -target "$(uname -m)-apple-macos13.0" "$@"
     if [[ -n "${CODE_SIGN_IDENTITY:-}" ]]; then
         /usr/bin/codesign --force --sign "$CODE_SIGN_IDENTITY" --timestamp=none "${!#}"
     fi
@@ -12,7 +14,7 @@ compile() {
 }
 compile_capture() {
     compile Sources/{Model,DesktopInput,DesktopOutput,DesktopCapture,DesktopCursorPanel,DesktopHandoff}.swift \
-        Sources/DesktopM240{Worker,Controller}.swift Tests/M240SimulatedDevice.swift Tests/CaptureHandoffTests.swift -o "$d/capture"
+        Sources/DesktopM240{Worker,Controller,Travel}.swift Tests/M240SimulatedDevice.swift Tests/CaptureHandoffTests.swift -o "$d/capture"
 }
 if [[ "${1:-}" == "--window-hit-test" ]]; then
     compile -D LAB_TESTING Sources/USBLink.swift Sources/Model.swift Sources/RememberedPeer.swift Sources/Session.swift Sources/Discovery.swift \
@@ -27,6 +29,9 @@ compile Sources/DesktopM240Device.swift Tests/M240DeviceTests.swift -o "$d/m240-
 compile Sources/DesktopM240{Worker,Controller}.swift Tests/M240SimulatedDevice.swift Tests/M240WorkerTests.swift -o "$d/m240-worker"
 "$d/m240-device"
 "$d/m240-worker"
+compile Sources/{Model,DesktopInput,DesktopM240Worker,DesktopM240Travel}.swift \
+    Tests/{M240SimulatedDevice,M240TravelTests}.swift -o "$d/m240-travel"
+"$d/m240-travel"
 compile_capture
 "$d/capture" --m240-only
 compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"

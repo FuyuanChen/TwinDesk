@@ -5,17 +5,18 @@ import Carbon.HIToolbox
 // Each datagram represents one command or one complete report. This protocol
 // is local to A, never sent over the USB link and never carries key events.
 struct M240Packet {
-    enum Op: UInt8 { case start = 1, ready, acquire, granted, unrelated, motion, release, released, ping, pong, stop, failed }
+    enum Op: UInt8 { case start = 1, ready, acquire, granted, unrelated, motion, release, released, ping, pong, stop, failed, sample, quiet, expired, push }
     let op: Op
     let serial: UInt32
     let stamp: Double
     let report: M240Report
 
-    init(_ op: Op, _ serial: UInt32 = 0, _ report: M240Report = M240Report(dx: 0, dy: 0, buttons: 0, wheel: 0)) {
+    init(_ op: Op, _ serial: UInt32 = 0, _ report: M240Report = M240Report(dx: 0, dy: 0, buttons: 0, wheel: 0),
+         stamp: Double = ProcessInfo.processInfo.systemUptime) {
         self.op = op
         self.serial = serial
         self.report = report
-        stamp = ProcessInfo.processInfo.systemUptime
+        self.stamp = stamp
     }
     var bytes: [UInt8] {
         var data: [UInt8] = [op.rawValue, report.buttons, UInt8(truncatingIfNeeded: report.wheel), 0]
@@ -123,6 +124,22 @@ struct M240Approach {
     }
 }
 
+// A silent mouse is not a failed heartbeat. Only the no-first-report
+// case has an independent upper bound in case a driver never sends data.
+struct M240Silence {
+    enum Action { case waiting, quiet, expired }
+    private var since: Double?
+    private var announced = false
+    mutating func begin(_ time: Double) { since = time; announced = false }
+    mutating func received() { since = nil }
+    mutating func check(_ time: Double) -> Action {
+        guard let since else { return .waiting }
+        if time - since >= 120 { return .expired }
+        if time - since >= 5 && !announced { announced = true; return .quiet }
+        return .waiting
+    }
+}
+
 // Only this child opens the mouse. It has no UI, no USB session and no event
 // tap. The parent watches its replies, and a dead or frozen parent loses the
 // exclusive connection independently of AppKit and its timers.
@@ -133,7 +150,9 @@ final class M240Worker {
     private var mouse: M240Device?
     private var approach = M240Approach()
     private var serial: UInt32?
-    private var awaitingFirstReportUntil: Double?
+    private var silence = M240Silence()
+    private var samples = [(M240Report, Double)]()
+    private var pushDirection = 0
     private let parent = getppid()
     private var lastPing = ProcessInfo.processInfo.systemUptime
     private var now: Double { ProcessInfo.processInfo.systemUptime }
@@ -177,9 +196,26 @@ final class M240Worker {
         guard targets.count == 1, let id = targets.first, let m = M240Device(id: id) else { finish(77) }
         mouse = m
         approach = M240Approach()
-        activity = M240Activity(id: id, moved: { [weak self] dx, _ in
+        samples.removeAll(keepingCapacity: true)
+        activity = M240Activity(id: id, moved: { [weak self] frame, stamp in
             guard let self, self.serial == nil else { return }
-            self.approach.observe(dx: dx, now: ProcessInfo.processInfo.systemUptime)
+            let observed = stamp == 0 ? self.now : stamp
+            let age = self.now - observed
+            guard age >= 0 && age <= 0.10, frame.buttons == 0 else {
+                self.samples.removeAll(keepingCapacity: true)
+                self.approach = M240Approach()
+                return
+            }
+            guard frame.dx != 0 || frame.dy != 0 else { return }
+            self.approach.observe(dx: frame.dx, now: observed)
+            if stamp == 0 { self.samples.removeAll(keepingCapacity: true); return }
+            self.samples.append((M240Report(dx: frame.dx, dy: frame.dy, buttons: 0, wheel: 0), stamp))
+            while self.samples.count > 32 || stamp - self.samples[0].1 > 0.1 { self.samples.removeFirst() }
+            if self.pushDirection != 0 && frame.dx != 0 {
+                let direction = self.pushDirection
+                self.pushDirection = 0
+                if frame.dx * direction > 0 { self.link.send(M240Packet(.push)) }
+            }
         }, lost: { [weak self] in self?.lost() })
         guard activity != nil else { finish(77) }
     }
@@ -199,9 +235,15 @@ final class M240Worker {
         let timer = Timer(timeInterval: 0.20, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.parent != getppid() || self.now - self.lastPing > 1.25 ||
-                self.mouse?.valid != true || (self.serial != nil && IsSecureEventInputEnabled()) ||
-                self.now > (self.awaitingFirstReportUntil ?? .infinity) {
+                self.mouse?.valid != true || (self.serial != nil && IsSecureEventInputEnabled()) {
                 self.finish(1)
+            }
+            if let serial = self.serial {
+                switch self.silence.check(self.now) {
+                case .waiting: break
+                case .quiet: self.link.send(M240Packet(.quiet, serial))
+                case .expired: self.release(serial, expired: true, direction: 0)
+                }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -222,18 +264,43 @@ final class M240Worker {
             } else if !link.send(M240Packet(.unrelated, packet.serial)) { finish(1) }
             return
         }
+        pushDirection = 0
         guard activity?.close() == true else { finish(1) }
         activity = nil
+        guard approach.accepts(packet.report.dx, at: now) else { finish(1) }
         guard mouse.seize(onReport: { [weak self] report in
             guard let self, !self.stopping, let serial = self.serial else { return }
-            self.awaitingFirstReportUntil = nil
+            self.silence.received()
             if !self.link.send(M240Packet(.motion, serial, report)) { self.lost() }
         }, onLost: { [weak self] in self?.lost() }) else { finish(1) }
         serial = packet.serial
-        // An open with no callbacks must not leave a dead pointer indefinitely.
-        awaitingFirstReportUntil = now + 5
+        silence.begin(now)
+        // Serialize the just-closed shared epoch before granting ownership.
+        // These samples can initialize the cursor but never become .motion.
+        if packet.report.dx != 0 {
+            for (frame, stamp) in samples where now - stamp <= 0.1 {
+                guard link.send(M240Packet(.sample, packet.serial, frame, stamp: stamp)) else { finish(1) }
+            }
+        }
+        samples.removeAll(keepingCapacity: true)
         guard link.send(M240Packet(.granted, packet.serial)) else { finish(1) }
     }
+    private func release(_ id: UInt32, expired: Bool, direction: Int) {
+        guard serial == id, let device = mouse else { finish(1) }
+        device.drain()
+        if stopping { finish(1) }
+        serial = nil
+        silence.received()
+        guard device.close() else { finish(1) }
+        mouse = nil
+        guard link.send(M240Packet(expired ? .expired : .released, id)) else { finish(1) }
+        // Rebuild shared listening only after closing the exclusive handle.
+        // The separate ready message lets A restore the pointer immediately.
+        prepare()
+        pushDirection = direction
+        guard link.send(M240Packet(.ready, id)) else { finish(1) }
+    }
+
     private func handle(_ packet: M240Packet) {
         switch packet.op {
         case .ping:
@@ -243,13 +310,9 @@ final class M240Worker {
             link.send(M240Packet(.pong))
         case .acquire: acquire(packet, recheck: true)
         case .release:
-            guard serial == packet.serial, let device = mouse else { finish(1) }
-            serial = nil
-            awaitingFirstReportUntil = nil
-            guard device.close() else { finish(1) }
-            mouse = nil
-            guard link.send(M240Packet(.released, packet.serial)) else { finish(1) }
-            prepare()
+            // A local escape may coincide with independent first-report
+            // expiry. Its release must not shut down the newly ready worker.
+            if serial != nil { release(packet.serial, expired: false, direction: packet.report.dx) }
         case .stop: finish(0)
         default: finish(1)
         }

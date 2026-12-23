@@ -82,6 +82,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private var stream: DesktopStream?
     private var deadline: TimeInterval = 0
     private var fraction: CGFloat = 0.5
+    private var landing: DesktopEntry = .manual
     private var panel: DesktopCursorPanel?
     private var pointer: DesktopPointerLock?
     var canEnter: () -> Bool = { true }
@@ -130,8 +131,14 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         m240.register(self, eligible: backgroundEnabled)
         NotificationCenter.default.addObserver(self, selector: #selector(didActivate),
                                                 name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        NotificationCenter.default.addObserver(self, selector: #selector(mouseModeChanged),
+                                                name: M240Controller.preferenceChanged, object: nil)
         screens = DesktopCaptureSystem.screens()
         watchEdge()
+    }
+
+    @objc private func mouseModeChanged(_ note: Notification) {
+        if note.object as? M240Controller === m240 { watchEdge() }
     }
 
     private func watchEdge(returnedAt: TimeInterval? = nil) {
@@ -139,11 +146,12 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         watcher = nil
         guard running, entryScreen == nil, !configuring,
               backgroundEnabled || (NSApp.isActive && !NSApp.isHidden) else { return }
-        watcher = DesktopEdgeWatcher(side: side, screens: screens, returnedAt: returnedAt) { [weak self] source, screen in
+        watcher = DesktopEdgeWatcher(side: side, screens: screens, returnedAt: returnedAt,
+                                     verifiedReentry: m240.enabled && backgroundEnabled) { [weak self] source, screen in
             guard let self, self.watcher === source else { return }
             let p = DesktopCaptureSystem.mouseLocation
             guard screen.isOuterEdge(p, side: self.side, in: self.screens) else { return }
-            self.enter(on: screen, at: screen.fraction(at: p))
+            self.enter(on: screen, at: screen.fraction(at: p), crossing: source.crossing)
         }
     }
 
@@ -225,13 +233,16 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         }
     }
 
+    func returnLocal() { leave() }
+
     func enter() {
         let p = DesktopCaptureSystem.mouseLocation
         guard let screen = screens.first(where: { $0.contains(p) }) else { return }
         enter(on: screen, at: 0.5, manual: true)
     }
 
-    private func enter(on screen: CaptureScreen, at fraction: CGFloat, manual: Bool = false) {
+    private func enter(on screen: CaptureScreen, at fraction: CGFloat, manual: Bool = false,
+                       crossing: M240Travel = M240Travel()) {
         guard entryScreen == nil, running, !configuring, canEnter(), DesktopCaptureSystem.buttons == 0 else { return }
         // A display notification can be queued behind an edge callback.
         // Drop that crossing when an unplug or rearrangement changed its seam.
@@ -249,9 +260,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         watcher?.stop()
         watcher = nil
         self.fraction = fraction
+        landing = .manual
         entryScreen = screen
         if backgroundEnabled {
-            startHandoff(on: screen, manual: manual)
+            startHandoff(on: screen, manual: manual, crossing: crossing)
             return
         }
         let overlay = ControlWindow(screen: screen, at: DesktopCaptureSystem.mouseLocation)
@@ -265,7 +277,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if NSApp.isActive && overlay.isKeyWindow { capture(overlay) }
     }
 
-    private func startHandoff(on screen: CaptureScreen, manual: Bool) {
+    private func startHandoff(on screen: CaptureScreen, manual: Bool, crossing: M240Travel) {
         if let reason = DesktopCaptureSystem.blocker { return interrupted(reason) }
         let result = m240.begin(direction: manual ? 0 : (side == .left ? -1 : 1),
                                 report: { [weak self] in self?.forwardMouse($0) },
@@ -285,7 +297,17 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                   manual || screen.isOuterEdge(p, side: side, in: screens) else {
                 return leave(reposition: false)
             }
-            if !manual { fraction = screen.fraction(at: p) }
+            if manual {
+                m240.landingStatus = "手动接管 · 从接收屏中部进入"
+            } else {
+                let result = crossing.resolve(side: side, on: screen, at: p, samples: m240.approach,
+                                              now: ProcessInfo.processInfo.systemUptime)
+                fraction = result.fraction
+                landing = result.entry
+                m240.landingStatus = result.measured ?
+                    String(format: "上次触边 · 余量 %.1f 点 · 倍率 %.2f", result.overflow, result.gain) :
+                    "上次触边 · 数据不足，从接缝进入"
+            }
         case .ordinary: break
         }
         guard let cursor = DesktopCaptureSystem.anchor(on: screen) else { return interrupted(.cursor) }
@@ -386,7 +408,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private func beginStream() {
         stream = DesktopStream(size: session.desktopSize, verticalFraction: fraction,
                                now: ProcessInfo.processInfo.systemUptime, side: side,
-                               doubleClickInterval: NSEvent.doubleClickInterval)
+                               doubleClickInterval: NSEvent.doubleClickInterval, entry: landing)
         changed(true)
         let flags = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
         emit(stream?.begin(capsLock.begin(flags)) ?? [])
@@ -432,6 +454,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         monitor = nil
         let edgeFrame = stream?.edgeFrame
         let crossed = stream?.returnOverflow != nil
+        let gain = stream?.gain ?? 1
+        let exact = stream?.returnOverflow == 0 && releasingMouse && reposition && notify
         var destination = reposition ? (failure == .cursor ? entry : stream?.returnPoint(on: screen)) : nil
         stream = nil
         if wasControlling && notify {
@@ -441,11 +465,11 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             session.send(.leave)
         }
         if releasingMouse {
-            let tail = m240.end()
+            let tail = m240.end(pushDirection: exact ? (side == .left ? -1 : 1) : 0)
             if crossed, let point = destination {
                 let bounds = screen.bounds
-                destination = CGPoint(x: min(bounds.maxX - 1, max(bounds.minX, point.x + tail.x)),
-                                      y: min(bounds.maxY - 1, max(bounds.minY, point.y + tail.y)))
+                destination = CGPoint(x: min(bounds.maxX - 1, max(bounds.minX, point.x + tail.x * gain)),
+                                      y: min(bounds.maxY - 1, max(bounds.minY, point.y + tail.y * gain)))
             }
         }
         if !DesktopCaptureSystem.stillValid(screen) { destination = nil }
@@ -464,7 +488,21 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if !restored { activationFailed(.restore) }
         else if let failure { activationFailed(failure) }
         else if wasControlling && notify && capsLock.failed { activationFailed(.capsLock) }
-        watchEdge(returnedAt: wasControlling ? ProcessInfo.processInfo.systemUptime : nil)
+        let returned = ProcessInfo.processInfo.systemUptime
+        watchEdge(returnedAt: wasControlling ? returned : nil)
+        // Exactly on A's boundary, an outward stroke need not change its
+        // clipped coordinate. Require a fresh directional HID report from the
+        // new shared epoch. A stale push cannot act on a different watcher.
+        if exact && restored, let watcher, let destination,
+           destination.x == (side == .left ? screen.bounds.minX : screen.bounds.maxX - 1) {
+            m240.clippedPush = { [weak self, weak watcher] in
+                guard let self, let watcher, self.watcher === watcher else { return }
+                let p = DesktopCaptureSystem.mouseLocation
+                guard screen.isOuterEdge(p, side: self.side, in: self.screens) else { return }
+                self.enter(on: screen, at: screen.fraction(at: p),
+                           crossing: M240Travel(returnedAt: returned))
+            }
+        }
     }
 
     func stop() {

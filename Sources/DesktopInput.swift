@@ -45,14 +45,16 @@ struct DesktopEdge {
     static let tickInterval: TimeInterval = 1.0 / 120
     let side: DesktopSide
     private let shortApproachAfter: TimeInterval
+    private let verifiedReentry: Bool
     private var armed = false
     private typealias Sample = (display: CGDirectDisplayID, distance: CGFloat, time: TimeInterval)
     private var previous: Sample?
     private var earlier: Sample?
     private var dwell: (display: CGDirectDisplayID, since: TimeInterval)?
 
-    init(side: DesktopSide, returnedAt: TimeInterval? = nil) {
+    init(side: DesktopSide, returnedAt: TimeInterval? = nil, verifiedReentry: Bool = false) {
         self.side = side
+        self.verifiedReentry = verifiedReentry
         shortApproachAfter = returnedAt.map { $0 + 0.12 } ?? -.infinity
     }
 
@@ -77,7 +79,12 @@ struct DesktopEdge {
         let deliberateRetry = sameDisplay && distance - (prior?.distance ?? 0) >= 6
         let shortRetry = shortApproachAfter.isFinite && sameDisplay &&
             (prior?.distance ?? 0) > 0.5 && distance <= 0.5
-        if deliberateRetry || (now >= shortApproachAfter && (distance >= 6 || wasInside || shortRetry)) {
+        // Exclusive mode also checks a fresh outward report in the worker.
+        // A short return stroke can immediately re-enter from 1–2 points
+        // inside A. A stationary landing on the edge cannot trigger it.
+        let freshStroke = verifiedReentry && sameDisplay && distance <= 0.5 &&
+            prior.map { $0.distance > 0.5 && now > $0.time && now - $0.time <= 0.020 } == true
+        if freshStroke || deliberateRetry || (now >= shortApproachAfter && (distance >= 6 || wasInside || shortRetry)) {
             armed = true
         }
         // A seam between local displays must never activate the receiver.
@@ -97,11 +104,11 @@ struct DesktopEdge {
                   now - start.time <= 0.020, start.distance > last.distance else { return false }
             return start.distance - distance >= 8
         } ?? false
-        if !fast {
+        if !fast && !freshStroke {
             if dwell?.display != screen.id { dwell = (screen.id, now) }
             guard let dwell, now - dwell.since >= 0.012 else { return nil }
         }
-        self = DesktopEdge(side: side)
+        self = DesktopEdge(side: side, verifiedReentry: verifiedReentry)
         return screen
     }
 }
@@ -121,6 +128,13 @@ extension NSEvent.ModifierFlags {
     }
 }
 
+// An explicit control action has no crossing sample. A natural entry carries
+// only the remaining movement in logical points, after reaching the seam.
+enum DesktopEntry {
+    case manual
+    case edge(overflow: CGFloat, remainingY: CGFloat, gain: CGFloat)
+}
+
 // AppKit and the exclusive mouse share the same receiver coordinates and
 // event order. Keep fractional motion and flush before clicks and keys.
 struct DesktopStream {
@@ -128,6 +142,7 @@ struct DesktopStream {
     private static let wheelStep: CGFloat = 12
     private let size: CGSize
     private let side: DesktopSide
+    let gain: CGFloat
     private let doubleClickInterval: TimeInterval
     private var x: CGFloat
     private var y: CGFloat
@@ -151,14 +166,26 @@ struct DesktopStream {
     private(set) var closed = false
 
     init(size: CGSize, verticalFraction: CGFloat, now: TimeInterval, side: DesktopSide = .right,
-         doubleClickInterval: TimeInterval = 0.5) {
+         doubleClickInterval: TimeInterval = 0.5, entry: DesktopEntry = .manual) {
         self.doubleClickInterval = doubleClickInterval
         self.size = size
         self.side = side
         entryTime = now
-        let inset = min(20, (size.width - 1) / 2)
+        let inset: CGFloat
+        let seamY = (size.height - 1) * min(1, max(0, verticalFraction))
+        switch entry {
+        case .manual:
+            inset = min(20, (size.width - 1) / 2)
+            gain = 1
+            y = seamY
+        case .edge(let overflow, let remainingY, let scale):
+            // Map the seam height across displays before applying the Y
+            // remainder. Keep fractional positions until wire serialization.
+            inset = min(size.width - 1, max(0, overflow.isFinite ? overflow : 0))
+            gain = scale.isFinite && scale > 0 ? scale : 1
+            y = min(size.height - 1, max(0, seamY + (remainingY.isFinite ? remainingY : 0)))
+        }
         x = side == .left ? size.width - 1 - inset : inset
-        y = (size.height - 1) * min(1, max(0, verticalFraction))
     }
     var verticalFraction: CGFloat { y / (size.height - 1) }
     func returnPoint(on screen: CaptureScreen) -> CGPoint {
@@ -202,8 +229,12 @@ struct DesktopStream {
         firstMotion = false
         let distance = side == .left ? size.width - 1 - x : x
         let towardA = side == .left ? dx : -dx
-        let nextX = x + dx
-        let beyondReturnEdge = towardA - distance
+        // Subtracting a fractional gain from the rightmost X and back can
+        // make an exact touch look like a tiny overshoot on the left only.
+        let gap = towardA - distance
+        let exact = reportButtons != nil && towardA > 0 && abs(gap) <= 1e-9
+        let nextX = exact ? (side == .left ? size.width - 1 : 0) : x + dx
+        let beyondReturnEdge = exact ? 0 : gap
         if reportButtons == nil && initial && free && beyondReturnEdge > 12 { return [] }
         x = min(size.width - 1, max(0, nextX))
         if (side == .left ? size.width - 1 - x : x) >= 28 { movedIntoB = true }
@@ -221,7 +252,7 @@ struct DesktopStream {
         if canReturn && reached && towardA > 0 {
             // Split diagonal events at the seam. Scale the crossing height
             // between displays only once, then apply A's share in A points.
-            let consumedY = dy * (distance / towardA)
+            let consumedY = exact ? dy : dy * (distance / towardA)
             y = min(size.height - 1, max(0, y + consumedY))
             remainingY = dy - consumedY
             returnOverflow = beyondReturnEdge
@@ -239,7 +270,7 @@ struct DesktopStream {
         guard !closed, buttons <= 7, (-2048...2047).contains(dx), (-2048...2047).contains(dy),
               (-128...128).contains(wheel), now.isFinite, now >= (lastM240Time ?? entryTime) else { return [] }
         lastM240Time = now
-        var frames = move(dx: CGFloat(dx), dy: CGFloat(dy), now: now, reportButtons: buttons)
+        var frames = move(dx: CGFloat(dx) * gain, dy: CGFloat(dy) * gain, now: now, reportButtons: buttons)
         var changed = buttons
         for id in self.buttons.keys { changed ^= 1 << id }
         guard changed != 0 || wheel != 0 else { return frames }

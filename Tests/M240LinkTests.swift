@@ -73,6 +73,49 @@ struct M240LinkTests {
         precondition(events[15].location == point(0, 450 + 10 * towardA) && events[15].flags == [])
     }
 
+    // Exercise natural starts alongside the original button-initiated
+    // crossings. The 10-point approach used 2 X and 1 Y on A. A calibration
+    // of 2 points/count applies only to later exclusive mouse reports.
+    static func natural(_ side: DesktopSide) -> [Frame] {
+        let towardA = side == .left ? 1 : -1
+        var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side,
+                                   entry: .edge(overflow: 8, remainingY: 4, gain: 2))
+        var frames = stream.begin([])
+        frames += stream.handleM240(dx: towardA * 3, dy: -2, buttons: 0, wheel: 0, now: 0.001)
+        let end = stream.handleM240(dx: towardA * 5, dy: -25, buttons: 0, wheel: 0, now: 0.002)
+        precondition(end == [.leave] && stream.returnOverflow == 8)
+        guard let edge = stream.edgeFrame else { fail("missing edge update") }
+        let screen = CaptureScreen(id: 2, frame: CGRect(x: -1920, y: 100, width: 1920, height: 1081),
+                                   bounds: CGRect(x: -1920, y: -280, width: 1920, height: 1081))
+        let landing = stream.returnPoint(on: screen)
+        precondition(landing.x == (side == .left ? -1912 : -9) && abs(landing.y - 208) < 1e-6)
+        return frames + [edge] + end
+    }
+
+    static func verifyNatural(_ events: [CGEvent], _ side: DesktopSide) {
+        let direction = side == .left ? 1 : -1
+        let edge = side == .left ? 1439 : 0
+        precondition(events.map(\.type) == [.mouseMoved, .mouseMoved, .mouseMoved])
+        precondition(events.map(\.location) == [
+            CGPoint(x: edge - direction * 8, y: 454), CGPoint(x: edge - direction * 2, y: 450),
+            CGPoint(x: edge, y: 440)
+        ])
+        precondition(events.map { $0.getIntegerValueField(.mouseEventDeltaX) } ==
+                     [0, Int64(direction * 6), Int64(direction * 2)])
+        precondition(events.map { $0.getIntegerValueField(.mouseEventDeltaY) } == [0, -4, -10])
+    }
+
+    static func escape() -> [Frame] {
+        var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
+        var frames = stream.begin(.shift)
+        frames += stream.handleM240(dx: 0, dy: 0, buttons: 1, wheel: 0, now: 0.001)
+        frames += stream.handle(key(.keyDown, kVK_ANSI_A, .shift), now: 0.002)
+        frames += stream.handle(key(.keyDown, kVK_Escape, .shift), now: 0.003)
+        precondition(stream.closed && frames.last == .leave)
+        precondition(stream.handle(key(.keyUp, kVK_Escape, []), now: 0.004).isEmpty)
+        return frames
+    }
+
     static func fail(_ reason: String) -> Never {
         print("FAIL: M240 loopback " + reason)
         exit(1)
@@ -91,8 +134,8 @@ struct M240LinkTests {
         let a = Session(route: route, role: .sender, mode: .desktop)
         let b = Session(route: route, role: .receiver, mode: .desktop)
         let sides: [DesktopSide] = [.left, .right]
-        var frames = sides.flatMap(crossing)
-        // Third entry ends without a leave, button-up, key-up or modifier release.
+        var frames = escape() + sides.flatMap(natural) + sides.flatMap(crossing)
+        // Final entry ends without a leave, button-up, key-up or modifier release.
         var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
         frames += stream.begin(.shift)
         frames += stream.handleM240(dx: 0, dy: 0, buttons: 4, wheel: 0, now: 0.01)
@@ -100,6 +143,7 @@ struct M240LinkTests {
         var events = [CGEvent]()
         let output = DesktopOutput { events.append($0) }
         var received = 0, leaves = 0
+        var escaped = false, naturalLeaves = 0
         var approved = false, senderClosed = false
 
         a.update = { event in
@@ -129,12 +173,24 @@ struct M240LinkTests {
                     guard output.apply(input) else { fail("rejected input") }
                 case .leave:
                     output.releaseAll()
-                    verifyCrossing(events, sides[leaves])
+                    if !escaped {
+                        precondition(events.map(\.type) == [.mouseMoved, .flagsChanged, .leftMouseDown, .keyDown,
+                                                           .keyUp, .leftMouseUp, .flagsChanged])
+                        precondition(events[4].getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_A))
+                        precondition(events[6].flags == [] && !a.userStopped && !b.userStopped)
+                        escaped = true
+                    } else if naturalLeaves < sides.count {
+                        verifyNatural(events, sides[naturalLeaves])
+                        naturalLeaves += 1
+                    } else {
+                        verifyCrossing(events, sides[leaves])
+                        leaves += 1
+                    }
                     events.removeAll()
-                    leaves += 1
                 default: fail("unexpected frame")
                 }
                 if received == frames.count {
+                    precondition(escaped && naturalLeaves == 2)
                     precondition(leaves == 2)
                     precondition(events.map(\.type) == [.mouseMoved, .flagsChanged, .otherMouseDown, .keyDown])
                     precondition(events[2...3].allSatisfy { $0.flags == .maskShift })
@@ -149,6 +205,7 @@ struct M240LinkTests {
                 precondition(events[4].getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_A))
                 precondition(events[5].getIntegerValueField(.mouseEventButtonNumber) == 2)
                 precondition(events[6].flags == [])
+                print("PASS: M240 Esc cleanup, same-link reentry and bidirectional 2+8 natural first frames")
                 print("PASS: M240 loopback, drag, wheel, right-click, Command-C, both 2+8 returns and disconnect release")
                 exit(0)
             default: fail("unexpected receiver update")

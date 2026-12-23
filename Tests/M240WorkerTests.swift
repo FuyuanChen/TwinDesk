@@ -30,6 +30,14 @@ import Foundation
             precondition(M240Packet(bad) == nil)
         }
         print("PASS: private packet validation and relative edge direction, stale/trackpad rejection")
+        var quiet = M240Silence()
+        quiet.begin(1)
+        precondition(quiet.check(5.99) == .waiting)
+        precondition(quiet.check(6) == .quiet && quiet.check(6.1) == .waiting)
+        precondition(quiet.check(120.99) == .waiting && quiet.check(121) == .expired)
+        quiet.received()
+        precondition(quiet.check(10000) == .waiting)
+        print("PASS: quiet notice once, no-first-packet safety deadline and unlimited idle after first packet")
         let suite = "local.twindesk.mock." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -81,6 +89,8 @@ import Foundation
             wait(reports.count == i * 2, "missing or repeated motion packet")
             precondition(reports[i * 2 - 2] == report && reports.last?.wheel == 127)
             controller.end()
+            precondition(!controller.active && !controller.isReady && controller.waitingLocally)
+            wait(controller.isReady, "exclusive release did not restore shared listening")
             precondition(!controller.active && controller.isReady)
         }
         precondition(failures == 0)
@@ -92,19 +102,38 @@ import Foundation
         precondition(controller.active && controller.isReady && failures == 0)
         controller.end()
         precondition(controller.lastAttempt?.contains("未收到鼠标数据") == true)
-        for mode in ["stuckOpen", "refuse"] {
+        // Immediate reacquisition cannot race the asynchronous ready reply.
+        precondition(!controller.isReady && enter() == .exclusive && controller.active)
+        controller.end()
+        #if LAB_NO_FORCE
+        let openCases = ["refuse"]
+        let failureCases = ["unplug", "crash", "idle"]
+        print("SKIP: blocked open and frozen simulated child require forced termination")
+        #else
+        let openCases = ["stuckOpen", "refuse"]
+        let failureCases = ["unplug", "crash", "hang", "idle"]
+        #endif
+        func verifyRecovery(_ reason: String) {
+            precondition(enter() == .skip && controller.waitingLocally, "ordinary capture during recovery")
+            let t = now
+            wait(controller.isReady, reason)
+            precondition(now - t < 2 && !controller.active)
+            controller.enabled = false
+            wait(enter() == .ordinary, "fallback before stuck child exits")
+        }
+        for mode in openCases {
             start(mode)
             let began = now
             precondition(enter() == .skip && now - began < 0.5 && !controller.active)
             if mode == "stuckOpen" { precondition(enter() == .skip) }
-            wait(enter() == .ordinary, "fallback before stuck child exits")
+            verifyRecovery("failed open did not rearm")
         }
         start("closeError")
         precondition(enter() == .exclusive)
         controller.end()
         precondition(!controller.isReady && !controller.active)
-        wait(enter() == .ordinary, "failed close did not retire worker")
-        for mode in ["unplug", "crash", "hang", "idle"] {
+        verifyRecovery("failed close did not retire worker")
+        for mode in failureCases {
             start(mode)
             let before = failures
             precondition(enter() == .exclusive)
@@ -112,19 +141,43 @@ import Foundation
             if mode == "idle" { Thread.sleep(forTimeInterval: 1.8) }
             wait(!controller.active, "watchdog failed: " + mode)
             precondition(!controller.isReady && failures == before + 1)
-            wait(enter() == .ordinary, "fallback never recovered")
+            verifyRecovery("fallback never recovered")
         }
+        print("PASS: heartbeat, open rejection, failed close, disconnect, voluntary child exit, stalled parent and guarded recovery")
+        #if !LAB_NO_FORCE
+        print("PASS: blocked open and frozen child")
+        #endif
+        let expectedFailures = failureCases.count
+        precondition(failures == expectedFailures)
         start("idle")
         precondition(enter() == .exclusive)
         let silentDeadline = now + 7
         while controller.active && now < silentDeadline {
             RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
         }
-        precondition(!controller.active && failures == 5)
+        precondition(controller.active && controller.isReady && failures == expectedFailures)
+        precondition(controller.status.contains("首次移动"))
+        controller.end()
+        wait(controller.isReady, "quiet release stalled")
+        start("delayed")
+        reports.removeAll()
+        precondition(enter() == .exclusive)
+        let delayedDeadline = now + 7
+        while reports.isEmpty && now < delayedDeadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        precondition(controller.active && reports == [M240Report(dx: 3, dy: 4, buttons: 0, wheel: 0)])
+        precondition(!controller.status.contains("首次移动") && failures == expectedFailures)
+        let afterFirst = now + 5.5
+        while now < afterFirst { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+        precondition(controller.active && controller.isReady && failures == expectedFailures)
+        controller.end()
+        print("PASS: idle 7s, first packet after 5.25s, continued idle and clean re-entry")
         start("idle")
         precondition(enter() == .exclusive)
         controller.register(second, eligible: false)
-        precondition(failures == 6 && !controller.active && !controller.isReady)
-        print("PASS: heartbeat, blocked open, failed close, disconnect, crash, frozen child and parent")
+        precondition(failures == expectedFailures + 1 && !controller.active && !controller.isReady)
+        controller.enabled = false
+        wait(enter() == .ordinary, "disconnect cleanup")
     }
 }

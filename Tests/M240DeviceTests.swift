@@ -137,6 +137,18 @@ struct M240DeviceTests {
         send(active, 2, [2, 0, 1, 0, 0, 0])
         drain()
         precondition(active.failed && frames.count == 3 && losses == 1)
+        let handover = channel()
+        send(handover, 2, [2, 1, 1, 0, 0, 1])
+        send(handover, 2, [2, 0, 2, 0, 0, 0])
+        handover.drain()
+        precondition(Array(frames.suffix(2)) == [
+            M240Report(dx: 1, dy: 0, buttons: 1, wheel: 1),
+            M240Report(dx: 2, dy: 0, buttons: 0, wheel: 0)])
+        handover.stop()
+        drain()
+        precondition(frames.count == 5)
+        frames.removeLast(2)
+        print("PASS: decoded reports drained before cancellation exactly once, including down, wheel and up")
         let cancelled = channel(), removed = channel()
         send(cancelled, 2, [2, 0, 1, 0, 0, 0])
         cancelled.stop()

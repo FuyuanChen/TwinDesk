@@ -1079,9 +1079,23 @@ class Desk: NSView {
             if let tapStart, !dropping, tapStart == surface.zone { input(.tap) }
         }
     }
+    // An app-directed Esc can bypass the global event tap, or arrive
+    // after that tap already returned control. Consume both cases without
+    // closing the paired session. Only an engaged sender has work to undo.
+    private func consumeDesktopEscape() -> Bool {
+        guard mode == .desktop, role == .sender, scene == .live, !managing else { return false }
+        links.first(where: { $0.control.engaged })?.control.returnLocal()
+        return true
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if !consumeDesktopEscape() { super.cancelOperation(sender) }
+    }
+
     override func keyDown(with e: NSEvent) {
+        if e.keyCode == kVK_Escape, consumeDesktopEscape() { return }
         guard foreground, setup == nil else { return }
-        if e.keyCode == 53 {
+        if e.keyCode == kVK_Escape {
             if managing { manage() } else if pairingExtra { cancelPairing() } else { end() }
             return
         }

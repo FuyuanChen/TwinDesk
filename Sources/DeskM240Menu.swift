@@ -87,17 +87,18 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
         }
         let authorization = access
         if authorization != "granted" {
-            add("普通模式 · 输入监控未授权")
+            add(controller.waitingLocally ? "保留在 A · 输入监控未授权" : "普通模式 · 输入监控未授权")
             if authorization == "unknown" { add("申请输入监控…", #selector(authorize)) }
             add("打开输入监控设置…", #selector(openSettings))
             add("授权后请退出并重新打开 TwinDesk Lab")
         } else {
             switch targetCount() {
-            case 0: add("普通模式 · 未找到兼容的 M240 B")
+            case 0: add(controller.waitingLocally ? "保留在 A · 未找到兼容的 M240 B" : "普通模式 · 未找到兼容的 M240 B")
             case 1: add(controller.status)
-            default: add("普通模式 · 请只连接一只 M240 B")
+            default: add(controller.waitingLocally ? "保留在 A · 请只连接一只 M240 B" : "普通模式 · 请只连接一只 M240 B")
             }
         }
+        if let landing = controller.landingStatus { add(landing) }
         if let lastAttempt = controller.lastAttempt { add(lastAttempt) }
         menu.addItem(.separator())
         add("M240 B 自然滚动", #selector(toggleWheel))
@@ -145,7 +146,7 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
         alert.informativeText = """
         跨到接收端时，TwinDesk Lab 会临时独占外接的 M240 B 鼠标。内置触控板保持可用。滑动触控板或按 Esc 可返回 A 并释放鼠标。
 
-        需要为本应用开启「辅助功能」和「输入监控」，并启用「后台与快捷键」。未找到匹配鼠标或权限不足时使用普通模式。若接管失败，鼠标留在 A，再次触边可重试。A 会记住此选择。
+        需要为本应用开启「辅助功能」和「输入监控」，并启用「后台与快捷键」。未找到匹配鼠标或权限不足时使用普通模式。若接管失败或设备断开，恢复期间鼠标留在 A。关闭实验模式可恢复普通模式。A 会记住此选择。
         """
         alert.addButton(withTitle: "取消")
         if authorization == "granted" {

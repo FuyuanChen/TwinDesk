@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 
+from pair import SIGNAL_CASES
 from report import render
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -52,6 +53,8 @@ def parse():
     p.add_argument("--minutes", type=int, default=30, help="endurance 的连续回环分钟数（1–1440）")
     p.add_argument("--seed", type=int, default=34042026, help="压力测试的正整数种子")
     p.add_argument("--timeout", type=int, default=300, help="单组超时秒数，持续回环另加耐久时长")
+    p.add_argument("--no-force", action="store_true", default=os.environ.get("LAB_NO_FORCE") == "1",
+                   help="跳过需要暂停或强退进程的测试。超时后记录失败并等待进程自然退出")
     args = p.parse_args()
     if not (1 <= args.minutes <= 1440 and 0 < args.seed < 2**63 and 1 <= args.timeout <= 7200):
         p.error("分钟数、种子或超时设置超出范围")
@@ -73,12 +76,18 @@ def snapshot(src, dst):
     return info["CFBundleShortVersionString"], digest.hexdigest(), [s.parent.name for s in suites]
 
 
-def aqua():
+def aqua(no_force=False):
     if sys.platform != "darwin":
         return False
     try:
-        result = subprocess.run(["/bin/launchctl", "managername"], capture_output=True, timeout=5)
-        return result.stdout.strip() == b"Aqua" and os.stat("/dev/console").st_uid == os.getuid()
+        # subprocess.run(timeout=...) would kill its child on timeout.
+        if no_force:
+            with subprocess.Popen(["/bin/launchctl", "managername"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL) as proc:
+                manager = proc.communicate(timeout=5)[0]
+        else:
+            manager = subprocess.run(["/bin/launchctl", "managername"], capture_output=True, timeout=5).stdout
+        return manager.strip() == b"Aqua" and os.stat("/dev/console").st_uid == os.getuid()
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -140,6 +149,9 @@ class Run:
                          results=self.results)
         self.env = os.environ.copy()
         self.env.pop("LAB_SOURCE_ROOT", None)
+        if args.no_force:
+            self.info["no_force"] = True
+            self.env["LAB_NO_FORCE"] = "1"
         (work / "tmp").mkdir()
         self.env.update(LAB_MODULE_CACHE=str(work / "cache"), LAB_TMPDIR=str(work / "tmp"),
                         TMPDIR=str(work / "tmp") + "/",
@@ -160,11 +172,15 @@ class Run:
                 try:
                     data = wait_for_result(proc, self.args.timeout + duration, duration > 0)
                 except (subprocess.TimeoutExpired, KeyboardInterrupt) as err:
-                    # Includes the TLS peers and any stopped children. Never signal other apps.
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    if self.args.no_force:
+                        # Keep the snapshot and output pipe alive through cooperative cleanup.
+                        print("WAIT       等待本组进程自然退出", flush=True)
+                    else:
+                        # Includes the TLS peers and any stopped children. Never signal other apps.
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
                     data, _ = proc.communicate()
                     if isinstance(err, KeyboardInterrupt):
                         raise
@@ -193,11 +209,15 @@ class Run:
         if sys.platform != "darwin":
             self.add("platform", "macOS 测试环境", "SKIP", "需要 macOS 和 Xcode 命令行工具")
             return
+        script = (self.work / "test.sh").read_text()
+        if args.no_force and "M240WorkerTests" in script and "LAB_NO_FORCE" not in script:
+            self.add("existing", "基础与本机回环", "FAIL", "该快照的工作进程测试不支持 --no-force")
+            return
         self.check("existing", "基础与本机回环" if full else "快速基础组",
                    ["/bin/bash", "test.sh"] + (["--loopback"] if full else []))
         if not full:
             self.add("loopback", "发现、配对、重连与双端视图", "SKIP", "快速模式")
-        window = args.window == "on" or (args.window == "auto" and full and aqua())
+        window = args.window == "on" or (args.window == "auto" and full and aqua(args.no_force))
         if window:
             command = ["/bin/bash", "test.sh", "--window-hit-test"]
             if args.window == "auto" and "--allow-locked-skip" in (self.work / "Tests" / "ControlWindowTests.swift").read_text():
@@ -222,7 +242,9 @@ class Run:
                            ["Tests/Lab/ProcessPeer.swift", "-o", str(peer)])
         for scenario, title in CASES.items():
             duration = args.minutes * 60 if scenario == "soak" else 0
-            if duration and args.profile != "endurance":
+            if args.no_force and scenario in SIGNAL_CASES:
+                self.add(scenario, title, "SKIP", "--no-force 禁止暂停或强退测试进程")
+            elif duration and args.profile != "endurance":
                 self.add(scenario, title, "SKIP", "仅耐久模式运行")
             elif not built:
                 self.add(scenario, title, "SKIP", "测试端未构建")
