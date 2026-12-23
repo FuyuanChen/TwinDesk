@@ -4,7 +4,8 @@ import AppKit
 final class MemoryStore: PeerStore {
     var record: RememberedPeer?
     var loads = 0
-    override func load() throws -> RememberedPeer? { loads += 1; return record }
+    override func loadAll() throws -> [RememberedPeer] { loads += 1; return record.map { [$0] } ?? [] }
+    override func forget(id: String) throws { if record?.id == id { record = nil } }
     override func save(_ peer: RememberedPeer) throws { record = peer }
     override func forget() throws { record = nil }
 }
@@ -297,6 +298,7 @@ struct DeskTests {
                         precondition(sender.paused && sender.scene == .home)
                         sender.detachedUSB()
                         precondition(!sender.paused)
+                        let previousLoads = (storeA.loads, storeB.loads)
                         let restoredA = TestDesk(frame:frame, defaults:defaults, peerStore:storeA)
                         let restoredB = TestDesk(frame:frame, defaults:defaults, peerStore:storeB)
                         restoredA.trusted = true
@@ -314,7 +316,7 @@ struct DeskTests {
                         restoredB.tryReconnect(fresh)
                         restoredA.tryReconnect(fresh)
                         until({ restoredA.desktop != nil && restoredB.desktop != nil }) {
-                            precondition(storeA.loads == 1 && storeB.loads == 1)
+                            precondition(storeA.loads == previousLoads.0 + 1 && storeB.loads == previousLoads.1 + 1)
                             restoredB.end()
                             precondition(restoredB.paused)
                             restoredB.active = true

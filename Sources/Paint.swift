@@ -92,23 +92,28 @@ enum Paint {
         rect(v.bounds,0,bg)
         logo(36,30)
         label("TwinDesk",89,25,138,24,ink,.bold)
-        label("LAB",215,34,60,13,mint,.bold,.left,true)
-        if v.scene != .live {
+        label("1.0",218,34,60,13,mint,.bold,.left,true)
+        if !v.managing && v.scene != .live {
             dot(686,43,7,v.scene == .home || v.scene == .enter ? dim : mint)
             label("USB-C   /   " + mode,695,32,169,14,dim,.medium,.center)
         }
         rect(R(x:36,y:85,width:828,height:1),0,edge)
-        switch v.scene {
-        case .home: home(desktop: desktop)
-        case .live: desktop ? control(v) : live(v)
-        default: pairing(v)
+        if v.managing {
+            management(v)
+        } else {
+            switch v.scene {
+            case .home: home(desktop: desktop)
+            case .live: desktop ? control(v) : live(v)
+            default: pairing(v)
+            }
         }
         // Offscreen previews have no window or native controls.
         if v.window == nil { for b in v.buttons { button(b, in:b.rect, highlighted:false) } }
-        if desktop && v.scene == .home && v.canForget {
+        if v.managing { /* status is drawn beside the page controls */ }
+        else if desktop && v.scene == .home && v.canForget {
             let role = v.savedRole == .receiver ? "B" : "A"
-            let hint = v.paused ? "自动连接已暂停。重新插入 USB 或点「恢复自动连接」。" : "本机为 Mac " + role + "   ·   等待已记住的 Mac 通过 USB 连接"
-            label(v.issue.isEmpty ? hint : v.issue,36,455,v.paused ? 515 : 667,14,v.issue.isEmpty ? mint : C(0xffb791),.medium)
+            let hint = v.paused ? "自动连接已暂停。拔下全部直连线再接回，或点「恢复自动连接」。" : "本机为 Mac " + role + "   ·   等待已记住的 Mac 通过 USB 连接"
+            label(v.issue.isEmpty ? hint : v.issue,36,455,v.paused ? 498 : 657,14,v.issue.isEmpty ? mint : C(0xffb791),.medium)
         }
         else if !v.issue.isEmpty { center(v.issue,459,14,C(0xffb791),.medium) }
         else if v.needsPermission && v.scene != .opening {
@@ -120,8 +125,11 @@ enum Paint {
         else if desktop && v.scene == .enter {
             center("两端都选择记住对方后，插回 USB 即可自动连接。按回车只连接本次。",459,14,dim)
         }
+        else if v.links.count == 2 {
+            center("更换摆放位置后，可点「交换左右」。移入另一台 Mac 时，键盘会跟随指针。",459,14,dim)
+        }
         else if v.senderOptions {
-            center(v.backgroundEnabled ? "后台与快捷键已开启。仅在控制 B 时转发键鼠，按 Esc 返回 A。"
+            center(v.backgroundEnabled ? "后台与快捷键已开启。仅在跨屏时转发键鼠，按 Esc 返回 A。"
                                        : "切到其他应用后想继续跨屏？点击上方「后台与快捷键」开关。",459,14,dim)
         }
         else if v.scene == .home {
@@ -130,8 +138,8 @@ enum Paint {
         rect(R(x:36,y:500,width:828,height:1),0,edge)
         let footer = desktop ? "仅共享键鼠     ·     不共享剪贴板、文件或屏幕画面" : "窗口失焦即断开     ·     不共享剪贴板或文件"
         label(footer,36,524,550,13,dim)
-        let shortcut = v.desktop?.canStopWithShortcut == true ? "⌃ ⌥ ⌘ .    紧急断开" : "菜单栏 ◼  →  断开连接"
-        label(v.scene == .live ? (desktop ? shortcut : "ESC   结束并清空") : "USB NCM    /    02",570,524,294,13,dim,.medium,.right)
+        let shortcut = v.activeShortcut ? "⌃ ⌥ ⌘ .    紧急断开" : "菜单栏 ◼  →  断开连接"
+        label(v.scene == .live ? (desktop ? shortcut : "ESC   结束并清空") : "USB NCM    /    1.0",570,524,294,13,dim,.medium,.right)
     }
 
     private static func home(desktop: Bool) {
@@ -157,7 +165,7 @@ enum Paint {
     private static func pairing(_ v:Desk) {
         let title: String, hint: String
         switch v.scene {
-        case .enter: title = "在 A 端输入配对码"; hint = "按顺序键入 B 端显示的 \(Invitation.length) 位数字，包括开头的 0。"
+        case .enter: title = v.pairingExtra ? "添加另一台 Mac" : "在 A 端输入配对码"; hint = v.pairingExtra ? "将 C 直连 A，在新设备上选择 B 端，输入它显示的 6 位配对码。" : "按顺序键入 B 端显示的 \(Invitation.length) 位数字，包括开头的 0。"
         case .opening: title = "正在准备 USB 连接"; hint = "仅在选定的 USB 接口等待。"
         case .showing where v.needsPermission:
             title = "配对码已生成，请先授权控制这台 Mac"
@@ -200,15 +208,54 @@ enum Paint {
             laptop(527,245,ice,false)
         }
     }
+    private static func management(_ v: Desk) {
+        label("已记住的设备",36,100,550,26,ink,.bold)
+        let status = v.savedRole == .receiver ? "本机作为 B 接受控制" : "本机作为 A 控制其他设备"
+        label(status + "   ·   设备管理期间暂停跨屏",37,137,565,14,dim,.medium)
+        for (idx, card) in v.pageCards.enumerated() {
+            let y = CGFloat(168 + idx * 66)
+            let connected = v.links.first { $0.id == card.id }
+            let side = (connected?.side ?? card.side).title
+            rect(R(x:36,y:y,width:828,height:61),12,panel,stroke:edge)
+            dot(60,y+30,8,connected == nil ? dim : mint)
+            label(card.name,78,y+10,354,16,ink,.semibold)
+            let place = card.role == .sender ? "接收端  /  " + side : "控制端  /  可控制本机"
+            let state = connected.map { "已连接  ·  " + $0.session.route.link.name } ?? "未连接"
+            label(place + "   ·   " + state,78,y+33,350,13,dim,.medium)
+        }
+        let detail = "共 \(v.devices.count) 条配对记录   ·   名称和位置仅本机可见"
+        label(v.issue.isEmpty ? detail : v.issue,184,456,454,14,v.issue.isEmpty ? dim : C(0xffb791),.medium)
+    }
+
+    private static func triple(_ v: Desk) {
+        dot(487,42,8,mint)
+        label("USB-C  /  已连接 2 台",502,31,194,14,mint,.medium)
+        center(v.confirmPlacement ? "确认两台 Mac 的位置" : "三台 Mac 已连接",110,27,ink,.bold)
+        center(v.confirmPlacement ? "请核对下方顺序。需要调整时点「交换并确认」，顺序正确时点「确认当前位置」。" : "从本机左右两侧移出即可切换，移回或按 Esc 回到本机。",151,16,dim)
+        rect(R(x:86,y:190,width:728,height:134),16,panel,stroke:edge)
+        let local = !v.links.contains { $0.control.remote }
+        laptop(402,210,mint,local)
+        label("A  ·  本机",366,287,168,14,local ? mint : dim,.medium,.center)
+        for link in v.links {
+            let left = link.side == .left
+            let x: CGFloat = left ? 150 : 654
+            let active = link.control.remote
+            laptop(x,210,ice,active)
+            label(link.name,x-52,287,200,14,active ? ice : ink,.medium,.center)
+            label(left ? "←" : "→",left ? 276 : 536,225,90,31,active ? mint : dim,.medium,.center)
+        }
+    }
+
     private static func control(_ v: Desk) {
+        if v.links.count == 2 { return triple(v) }
         let sender = v.role == .sender
         let remote = v.desktop?.remote == true
         dot(480,42,8,mint)
         label("USB-C   " + v.interfaceName + "   /   已连接",496,31,213,14,mint,.medium)
         let left = sender && v.desktopSide == .left
         let title = sender ? "两台 Mac 已连接" : (remote ? "Mac A 正在控制这台 Mac" : "等待 Mac A 移入指针")
-        let hint = left ? "从 A 的最左侧移入 B，从 B 的右边缘移回，或按 Esc 返回。"
-                        : "从 A 的最右侧移入 B，从 B 的左边缘移回，或按 Esc 返回。"
+        let hint = left ? "从本机最左侧移入另一台 Mac，从它的右边缘移回，或按 Esc 返回。"
+                        : "从本机最右侧移入另一台 Mac，从它的左边缘移回，或按 Esc 返回。"
         center(title,115,27,ink,.bold)
         center(sender ? hint : "可以切换到其他应用。菜单栏 ◼ 和窗口右上角都可以选择「断开连接」。",163,16,dim)
         rect(R(x:156,y:202,width:588,height:133),16,panel,stroke:edge)
@@ -217,14 +264,14 @@ enum Paint {
         laptop(a,224,mint,!remote)
         laptop(b,224,ice,remote)
         label(sender ? "A  ·  本机" : "Mac A",a-35,300,166,14,remote ? dim : mint,.medium,.center)
-        label(sender ? "Mac B" : "B  ·  本机",b-35,300,166,14,remote ? ice : dim,.medium,.center)
+        label(sender ? (v.links.first?.name ?? "Mac B") : "B  ·  本机",b-35,300,166,14,remote ? ice : dim,.medium,.center)
         if sender {
             let toLeft = remote != left
             center(toLeft ? "←" : "→",223,36,remote ? mint : ice)
             center((toLeft ? "向左" : "向右") + (remote ? "返回" : "切换"),277,14,dim)
         } else {
             for i in 0...5 { dot(415 + CGFloat(i)*14,254,5,i<3 ? mint : ice) }
-            center("输入按本机键盘布局和输入法处理。",404,15,dim)
+            center("按本机键盘布局和输入法处理。",413,15,dim)
         }
     }
     private static func live(_ v:Desk) {

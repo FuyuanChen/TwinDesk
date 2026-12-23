@@ -12,8 +12,8 @@ compile() {
 }
 if [[ "${1:-}" == "--window-hit-test" ]]; then
     compile -D LAB_TESTING Sources/USBLink.swift Sources/Model.swift Sources/RememberedPeer.swift Sources/Session.swift Sources/Discovery.swift \
-        Sources/Desktop*.swift Sources/Desk.swift Sources/Paint.swift Tests/ControlWindowTests.swift -o "$d/hit"
-    "$d/hit"
+        Sources/Desk*.swift Sources/Paint.swift Tests/ControlWindowTests.swift -o "$d/hit"
+    "$d/hit" "${2:-}"
     exit 0
 fi
 compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"
@@ -35,7 +35,7 @@ if [[ "${1:-}" == "--loopback" ]]; then
     compile -D LAB_TESTING "${base[@]}" Tests/ReconnectTests.swift -o "$d/reconnect"
     compile -D LAB_TESTING "${base[@]}" Tests/LinkTests.swift -o "$d/link"
     compile -D LAB_TESTING "${base[@]}" Sources/DesktopInput.swift Tests/DesktopLinkTests.swift -o "$d/desktop"
-    compile -D LAB_TESTING "${base[@]}" Sources/Desktop*.swift Sources/Desk.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
+    compile -D LAB_TESTING "${base[@]}" Sources/Desk*.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
     "$d/discovery"
     "$d/link"
     "$d/desktop"

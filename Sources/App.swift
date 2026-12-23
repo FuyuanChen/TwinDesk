@@ -2,6 +2,7 @@ import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow!
+    private var tray: DeskMenu?
     private let view = Desk(frame:NSRect(origin:.zero,size:Desk.size))
     private let wakeEvents: [Notification.Name: Notification.Name] = [
         NSWorkspace.didWakeNotification: NSWorkspace.willSleepNotification,
@@ -27,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.acceptsMouseMovedEvents = true
         window.contentView = view
+        tray = DeskMenu(desk: view)
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
@@ -67,10 +69,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) { view.lostFocus() }
     func windowWillMiniaturize(_ notification: Notification) { view.lostFocus() }
     func applicationWillResignActive(_ notification: Notification) {
-        view.desktop?.resignFocus()
+        view.links.forEach { $0.control.resignFocus() }
         view.lostFocus()
     }
-    func windowWillClose(_ notification: Notification) { view.end() }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        // Closing always ends control. A menu item remains for pairing a new device.
+        view.end()
+        guard tray?.available == true else { return true }
+        sender.orderOut(nil)
+        return false
+    }
     func applicationWillTerminate(_ notification: Notification) { view.end() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
 }

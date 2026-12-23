@@ -1,8 +1,11 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 enum Scene { case home, enter, opening, showing, dialing, waiting, consent, live }
 enum Action: Equatable {
+    case manage, page(Int), rename(String), remove(String), moveDevice(String), switchRole
+    case add, swap, aim(DesktopSide), confirmPlacement
     case host, join, connect, allow, clear, stop, toggleMode, control, permissions, reveal
     case place(DesktopSide), background, connectRemember, allowRemember, forget, resume
 }
@@ -43,7 +46,7 @@ private final class DeskButton: NSButton {
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         switch spec.action {
-        case .allow, .control, .place, .background, .connectRemember, .allowRemember, .resume, .forget: return false
+        case .allow, .control, .place, .background, .connectRemember, .allowRemember, .resume, .forget, .remove, .aim, .confirmPlacement, .switchRole: return false
         default: return true
         }
     }
@@ -57,23 +60,25 @@ class Desk: NSView {
     static let canvas = NSRect(x:36,y:159,width:828,height:306)
     private static let sideKey = "desktopSide"
     private static let backgroundKey = "senderBackgroundEnabled"
-    private static let automaticKey = "usbRememberedPeer"
     private let defaults: UserDefaults
-    private let peerStore: PeerStore
-    private var peer: RememberedPeer?
+    private let book: DeviceBook
+    weak var tray: DeskMenu?
+    private(set) var links = [DeskLink]()
+    private var probes = [String: Session]()
+    private(set) var confirmPlacement = false
+    var desktop: DesktopControl? { links.first?.control }
     private var rememberOnApproval = false
-    private var reconnecting = false
     private var reconnectTimer: Timer?
-    private var retryAfter: TimeInterval = 0
+    private var retries = ReconnectSchedule()
     private(set) var paused = false
     private var suspended = false
-    var savedRole: Role? { peer?.role }
-    var canForget: Bool { defaults.bool(forKey: Desk.automaticKey) }
+    var savedRole: Role? { book.role }
+    var canForget: Bool { book.enabled }
     private(set) var desktopSide: DesktopSide
     private(set) var backgroundEnabled = false
     private enum Setup { case confirming, openingSettings, inSettings }
     private var setup: Setup? {
-        didSet { desktop?.configuring = setup != nil }
+        didSet { syncCapture() }
     }
     private var backgroundAlert: NSAlert?
     var backgroundPermission: Bool { AXIsProcessTrusted() }
@@ -86,9 +91,8 @@ class Desk: NSView {
     var shouldHideAfterPairing: Bool {
         scene == .live && mode == .desktop && (role == .receiver || backgroundEnabled)
     }
-    var scene = Scene.home { didSet { refreshControls() } }
+    var scene = Scene.home { didSet { syncCapture(); refreshControls() } }
     var mode = Mode.desktop { didSet { refreshControls() } }
-    private(set) var desktop: DesktopControl?
     var role = Role.sender
     var code = [UInt8]()
     var surface = Surface()
@@ -103,6 +107,13 @@ class Desk: NSView {
     private var tracking: NSTrackingArea?
     private var permissionTimer: Timer?
     var hasPermission: Bool { CGPreflightPostEventAccess() }
+    var secureInput: Bool {
+        #if LAB_TESTING
+        return false
+        #else
+        return IsSecureEventInputEnabled()
+        #endif
+    }
     private(set) var needsPermission = false
     private var receiverSetup: Bool {
         role == .receiver && mode == .desktop && [.opening, .showing, .consent].contains(scene)
@@ -115,7 +126,7 @@ class Desk: NSView {
 
     init(frame: NSRect, defaults: UserDefaults = .standard, peerStore: PeerStore = PeerStore()) {
         self.defaults = defaults
-        self.peerStore = peerStore
+        book = DeviceBook(store: peerStore, defaults: defaults)
         desktopSide = defaults.string(forKey: Desk.sideKey).flatMap(DesktopSide.init(rawValue:)) ?? .right
         super.init(frame: frame)
     }
@@ -143,27 +154,15 @@ class Desk: NSView {
     deinit { permissionTimer?.invalidate(); reconnectTimer?.invalidate() }
 
     func restorePairing() {
-        guard canForget, peer == nil else { return }
+        guard canForget else { return }
         do {
-            peer = try peerStore.load()
-            guard peer != nil else {
-                defaults.set(false, forKey: Desk.automaticKey)
-                issue = "未找到已记住的设备，请重新配对。"
-                return refreshControls()
-            }
-            monitorUSB()
+            try book.restore()
+            if savedRole == nil { issue = "未找到已记住的设备，请重新配对。" }
+            else { monitorUSB() }
         } catch {
-            issue = "无法读取本机钥匙串，已暂停自动连接。请检查钥匙串或重新配对。"
+            issue = "无法读取本机钥匙串，已暂停自动连接。请检查钥匙串后重新打开。"
         }
         refreshControls()
-    }
-
-    private func remember(_ credential: RememberedPeer) throws {
-        try peerStore.save(credential)
-        defaults.set(true, forKey: Desk.automaticKey)
-        peer = credential
-        paused = false
-        monitorUSB()
     }
 
     private func monitorUSB() {
@@ -172,11 +171,20 @@ class Desk: NSView {
         return // Tests drive the state machine with isolated loopback routes.
         #else
         let timer = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
-            guard let self, self.readyForUSB else { return }
-            let links = USBLink.available()
-            if links.isEmpty { self.detachedUSB() }
-            else if links.count == 1, !self.paused, let route = CableRoute(links[0]) {
-                self.tryReconnect(route)
+            guard let self, !self.suspended, self.savedRole != nil, self.mode == .desktop else { return }
+            let available = USBLink.available()
+            if available.isEmpty { self.detachedUSB(); return }
+            let slots = Set(available.map { String($0.index) })
+            self.retries.retain(slots)
+            for slot in Array(self.probes.keys) where !slots.contains(slot) { self.cancelProbe(slot) }
+            guard self.readyForUSB else { return }
+            if self.savedRole == .receiver && available.count != 1 {
+                self.cancelProbes()
+                return
+            }
+            guard self.links.count < (self.savedRole == .sender ? 2 : 1) else { return }
+            for link in available where !self.links.contains(where: { $0.session.route.link == link }) {
+                if let route = CableRoute(link) { self.tryReconnect(route) }
             }
         }
         timer.tolerance = 0.2
@@ -186,65 +194,335 @@ class Desk: NSView {
     }
 
     private var readyForUSB: Bool {
-        peer != nil && !suspended && scene == .home && mode == .desktop && session == nil &&
-            ProcessInfo.processInfo.systemUptime >= retryAfter
+        !suspended && !paused && !managing && !menuTracking && !readingHelp && setup == nil && session == nil &&
+        (scene == .home || scene == .live) && mode == .desktop &&
+        (links.isEmpty || role == .sender && savedRole == .sender)
     }
+
     func detachedUSB() {
-        guard paused else { return }
+        retries.retain([])
+        cancelProbes()
+        if paused { resumeAutomatic() }
+    }
+    func resumeAutomatic() {
         paused = false
+        retries.retain([])
         issue = ""
         refreshControls()
     }
 
-    // A remembered device still has to complete a fresh, authenticated TLS
-    // connection on the USB interface. A cable or network address is not identity.
     func tryReconnect(_ route: CableRoute) {
-        guard readyForUSB, !paused, let peer, route.current else { return }
-        guard peer.role != .receiver || hasPermission else {
+        let slot = route.slot
+        guard readyForUSB, let target = savedRole, probes[slot] == nil,
+              links.count + probes.count < (target == .sender ? 2 : 1),
+              !links.contains(where: { $0.session.route.slot == slot }),
+              retries.ready(slot, now: ProcessInfo.processInfo.systemUptime), route.current else { return }
+        let options = book.candidates(target, excluding: Set(links.compactMap(\.id)))
+        guard !options.isEmpty else { return }
+        guard target != .receiver || hasPermission else {
             issue = "自动连接需要 B 的辅助功能权限。请在系统设置中允许 TwinDesk Lab。"
             needsDisplay = true
             return
         }
-        let s = Session(route:route, role:peer.role, mode:.desktop)
-        role = peer.role
-        interfaceName = route.link.name
-        receiverDisplay = role == .receiver ? mainDisplay : nil
-        reconnecting = true
-        session = s
+        guard target != .receiver || !secureInput else { return }
+        let s = Session(route: route, role: target, mode: .desktop)
+        let display = target == .receiver ? mainDisplay : nil
+        probes[slot] = s
         s.update = { [weak self, weak s] update in
-            guard let self, let s, self.session === s else { return }
-            if !self.reconnecting { return self.handle(update) }
-            guard !self.suspended, self.peer == peer, self.scene == .home else { return self.cancelProbe() }
+            guard let self, let s, self.probes[slot] === s else { return }
+            guard self.readyForUSB && self.savedRole == target else { return self.cancelProbe(slot) }
             switch update {
             case .listening, .pairing: break
             case .prompt:
-                guard self.role == .receiver, self.hasPermission, s.route.current else { return self.cancelProbe() }
-                self.approveDesktop()
+                guard target == .receiver, let display, display == self.mainDisplay, self.hasPermission, !self.secureInput,
+                      s.route.current, let peer = s.authenticatedPeer, self.book.contains(peer),
+                      let w = UInt16(exactly: display.bounds.width), w > 1,
+                      let h = UInt16(exactly: display.bounds.height), h > 1 else { return self.cancelProbe(slot) }
+                s.approveDesktop(width: w, height: h)
             case .active:
-                guard s.route.current, self.role != .receiver || self.hasPermission else { return self.cancelProbe() }
-                self.issue = ""
-                self.handle(.active)
-                self.reconnecting = false
+                guard let peer = s.authenticatedPeer, self.book.contains(peer), s.route.current,
+                      !self.links.contains(where: { $0.id == peer.id }),
+                      let card = self.book.cards.first(where: { $0.id == peer.id }),
+                      target == .sender || (self.hasPermission && !self.secureInput && display == self.mainDisplay)
+                else { return self.cancelProbe(slot) }
+                self.probes[slot] = nil
+                self.retries.clear(slot)
+                self.receiverDisplay = display
+                self.attach(s, card: card, side: card.side)
             case .closed(let reason):
-                self.cancelProbe()
-                self.retryAfter = ProcessInfo.processInfo.systemUptime + 2
-                self.issue = reason.contains("验证失败") ? "设备验证失败。请在两端重新手动配对并记住对方。" : ""
-                self.needsDisplay = true
-            case .display: self.cancelProbe()
+                self.cancelProbe(slot)
+                self.retries.failed(slot, now: ProcessInfo.processInfo.systemUptime)
+                if reason.contains("验证失败") {
+                    self.issue = "设备验证失败。请升级两端并检查配对记录，必要时重新配对。"
+                    self.needsDisplay = true
+                }
+            case .display: self.cancelProbe(slot)
             }
         }
-        s.reconnect(peer)
+        s.reconnect(options)
     }
 
-    private func cancelProbe() {
-        guard reconnecting, desktop == nil else { return }
-        reconnecting = false
-        let s = session
-        session = nil
-        s?.update = { _ in }
-        s?.stop()
-        receiverDisplay = nil
-        interfaceName = ""
+    private func cancelProbe(_ slot: String) {
+        guard let s = probes.removeValue(forKey: slot) else { return }
+        s.update = { _ in }
+        s.stop()
+    }
+
+    private func cancelProbes() {
+        for slot in Array(probes.keys) { cancelProbe(slot) }
+    }
+
+    private func attach(_ s: Session, card: DeviceCard?, side preferred: DesktopSide, warning: String = "") {
+        guard links.isEmpty || (s.role == .sender && role == .sender && links.count == 1),
+              !links.contains(where: { $0.session.route.slot == s.route.slot }) else {
+            s.update = { _ in }
+            s.stop()
+            return
+        }
+        let conflict = links.first?.side == preferred
+        let side = conflict ? preferred.opposite : preferred
+        let temporary = s.role == .receiver ? "Mac A" : (links.isEmpty ? "Mac B" : "Mac C")
+        role = s.role
+        let current = DeskLink(session: s, card: card, side: side, background: backgroundEnabled,
+                               temporaryName: temporary)
+        let control = current.control
+        control.canEnter = { [weak self, weak current] in
+            guard let self, let current else { return false }
+            return self.permitsEntry(current)
+        }
+        control.disconnectAll = { [weak self] in self?.stopAll() }
+        control.changed = { [weak self, weak current] in
+            guard let self, let current, self.links.contains(where: { $0 === current }) else { return }
+            if !current.control.hint.isEmpty || self.issue.isEmpty {
+                self.issue = current.control.hint
+            } else if current.control.remote {
+                self.issue = ""
+            }
+            self.tray?.update()
+            self.needsDisplay = true
+        }
+        s.update = { [weak self, weak current] update in
+            guard let self, let current, self.links.contains(where: { $0 === current }) else { return }
+            switch update {
+            case .display(let frame): current.control.receive(frame)
+            case .closed(let reason): self.drop(current, reason: reason)
+            default: current.session.stop("会话状态异常，请重新连接。")
+            }
+        }
+        confirmPlacement = conflict
+        links.append(current)
+        desktopSide = links[0].side
+        interfaceName = links[0].session.route.link.name
+        paused = false
+        scene = .live
+        issue = ""
+        control.start()
+        if !warning.isEmpty { issue = warning }
+        syncCapture()
+        if conflict {
+            issue = "已记住的摆放位置冲突，请确认左右顺序。确认之前暂停跨屏。"
+            showWindow()
+        } else if warning.isEmpty { hideAfterPairing(control) }
+    }
+
+    func permitsEntry(_ current: DeskLink) -> Bool {
+        scene == .live && role == .sender && !capturePaused &&
+        links.contains(where: { $0 === current }) &&
+        !links.contains { $0 !== current && ($0.control.engaged || $0.control.remote) }
+    }
+
+    private var capturePaused: Bool {
+        confirmPlacement || setup != nil || menuTracking || managing || readingHelp || suspended || scene != .live
+    }
+
+    private func syncCapture() {
+        for link in links where link.control.configuring != capturePaused {
+            link.control.configuring = capturePaused
+        }
+    }
+
+    private func drop(_ link: DeskLink, reason: String) {
+        links.removeAll { $0 === link }
+        link.stop()
+        // A provisional side is never an approved preference. Put the remaining
+        // peer back on its saved edge before enabling capture after a conflict.
+        if confirmPlacement, let remaining = links.first, let id = remaining.id,
+           let saved = devices.first(where: { $0.id == id }), remaining.side != saved.side {
+            remaining.move(to: saved.side)
+        }
+        confirmPlacement = false
+        syncCapture()
+        retries.failed(link.session.route.slot, now: ProcessInfo.processInfo.systemUptime, wasLive: true)
+        if let other = links.first {
+            desktopSide = other.side
+            interfaceName = other.session.route.link.name
+            issue = "\(link.name) 已断开，\(other.name) 仍可使用。"
+        } else if session == nil && scene == .live {
+            receiverDisplay = nil
+            interfaceName = ""
+            setup = nil
+            if let backgroundAlert { window?.endSheet(backgroundAlert.window, returnCode: .abort) }
+            if link.session.userStopped { paused = canForget }
+            scene = .home
+            issue = reason
+        }
+        refreshControls()
+    }
+
+    private func position(_ link: DeskLink, at side: DesktopSide) {
+        link.move(to: side)
+        if let id = link.id { book.place(id, at: side) }
+    }
+
+    private func swapSides() {
+        guard links.count == 2, role == .sender else { return }
+        links.forEach { $0.control.configuring = true }
+        for link in links { position(link, at: link.side.opposite) }
+        desktopSide = links[0].side
+        confirmPlacement = false
+        for link in links { link.control.configuring = capturePaused }
+        syncCapture()
+        refreshControls()
+    }
+
+    // Device management deliberately keeps capture suspended, even when an alert takes focus.
+    var devices: [DeviceCard] { book.cards }
+    private(set) var devicePage = 0
+    var pageCards: [DeviceCard] { Array(devices.dropFirst(devicePage * 4).prefix(4)) }
+    var managing = false {
+        didSet { syncCapture(); refreshControls() }
+    }
+    var readingHelp = false {
+        didSet { syncCapture() }
+    }
+    var menuTracking = false {
+        didSet { syncCapture() }
+    }
+    var pairingExtra: Bool { !links.isEmpty && scene != .live }
+    var activeShortcut: Bool { tray?.hasShortcut == true }
+
+    func manage() {
+        guard setup == nil, !readingHelp, mode == .desktop, scene == .home || scene == .live else { return }
+        cancelProbes()
+        devicePage = 0
+        managing.toggle()
+    }
+
+    private func editDevice(_ id: String, forgetting: Bool) {
+        guard let card = devices.first(where: { $0.id == id }), let window else { return }
+        let alert = NSAlert()
+        alert.messageText = forgetting ? "忘记「\(card.name)」？" : "为这台 Mac 命名"
+        alert.informativeText = forgetting
+            ? "此配对记录对应的连接会断开。若同一台 Mac 曾多次配对，请一并移除它的其他记录。"
+            : "名称仅保存在本机，便于识别不同的桌面。最多 20 个字符。"
+        let field = NSTextField(string: card.name)
+        if !forgetting {
+            field.frame.size = NSSize(width: 280, height: 25)
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+        }
+        alert.addButton(withTitle: forgetting ? "忘记设备" : "保存")
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] result in
+            guard let self, self.managing, result == .alertFirstButtonReturn else { return }
+            if forgetting { return self.forgetDevice(id) }
+            guard self.book.rename(id, to: field.stringValue) else {
+                self.issue = "请使用不同的名称，长度为 1 至 20 个字符。"
+                self.needsDisplay = true
+                return
+            }
+            let updated = self.devices.first { $0.id == id }
+            if let updated { self.links.first { $0.id == id }?.name = updated.name }
+            self.issue = ""
+            self.refreshControls()
+        }
+    }
+
+    func forgetDevice(_ id: String) {
+        guard devices.contains(where: { $0.id == id }) else { return }
+        cancelProbes()
+        do {
+            try book.forget(id)
+            if let link = links.first(where: { $0.id == id }) { drop(link, reason: "") }
+            devicePage = min(devicePage, max(0, (devices.count - 1) / 4))
+            if devices.isEmpty { paused = false; managing = false }
+            issue = "已忘记设备。"
+        } catch {
+            issue = "未能从钥匙串移除设备，请检查钥匙串后重试。"
+        }
+        refreshControls()
+    }
+
+    private func removeAllPairings() {
+        do {
+            try book.forgetAll()
+            paused = false
+            end("已忘记所有设备，自动连接已关闭。")
+        } catch {
+            issue = "未能从钥匙串删除配对记录。"
+            needsDisplay = true
+        }
+    }
+
+    private func manageButtons() -> [Button] {
+        func action(_ x: Int, _ y: Int, _ w: Int, _ text: String, _ cmd: Action, _ primary: Bool = false) -> Button {
+            Button(rect: NSRect(x: x, y: y, width: w, height: 34), name: text, action: cmd, primary: primary)
+        }
+        var buttons = [action(744, 26, 120, "完成", .manage, true)]
+        for (idx, card) in pageCards.enumerated() {
+            let y = 182 + idx * 66
+            if card.role == .sender {
+                let side = links.first { $0.id == card.id }?.side ?? card.side
+                buttons.append(action(456,y,140,"移至" + side.opposite.title,.moveDevice(card.id)))
+            }
+            buttons.append(action(606,y,113,"重命名",.rename(card.id)))
+            buttons.append(action(729,y,119,"忘记设备",.remove(card.id)))
+        }
+        if canForget { buttons.append(action(36,449,130,"忘记全部",.forget)) }
+        if devices.count > 4 {
+            if devicePage > 0 { buttons.append(action(648,449,98,"上一页",.page(-1))) }
+            if (devicePage+1)*4 < devices.count { buttons.append(action(756,449,107,"下一页",.page(1))) }
+        }
+        if links.isEmpty, devices.contains(where: { $0.role != savedRole }) {
+            buttons.append(action(608,110,256,"切换为 " + (savedRole == .sender ? "B" : "A") + " 自动连接",.switchRole))
+        }
+        return buttons
+    }
+
+    private func manageAction(_ action: Action) {
+        switch action {
+        case .manage: manage()
+        case .forget:
+            guard let window, canForget else { return }
+            let alert = NSAlert()
+            alert.messageText = "断开连接并忘记全部配对？"
+            alert.informativeText = "此操作会删除本机保存的所有配对。下次使用需要重新输入配对码。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "断开并忘记全部")
+            alert.beginSheetModal(for: window) { [weak self] result in
+                guard let self, result == .alertSecondButtonReturn, self.managing else { return }
+                self.removeAllPairings()
+            }
+        case .page(let delta):
+            devicePage = max(0, min(max(0,(devices.count-1)/4), devicePage + delta))
+        case .rename(let id): editDevice(id, forgetting: false)
+        case .remove(let id): editDevice(id, forgetting: true)
+        case .moveDevice(let id):
+            guard let card = devices.first(where: { $0.id == id && $0.role == .sender }) else { return }
+            if let current = links.first(where: { $0.id == id }) {
+                if links.count == 2 { swapSides() }
+                else {
+                    position(current, at: current.side.opposite)
+                    desktopSide = current.side
+                }
+            } else { book.place(id, at: card.side.opposite) }
+        case .switchRole:
+            guard links.isEmpty, let other = devices.first(where: { $0.role != savedRole }) else { return }
+            book.select(other.role)
+            paused = false
+        default: break
+        }
+        refreshControls()
     }
 
     func refreshControls(permissionOnly: Bool = false) {
@@ -261,17 +539,18 @@ class Desk: NSView {
         let missing = receiverSetup && !hasPermission
         let requested = (senderOptions || awaitingApproval) && defaults.bool(forKey: Desk.backgroundKey)
         let enabled = requested && backgroundPermission
-        if requested && !enabled {
-            defaults.set(false, forKey: Desk.backgroundKey)
-            issue = "辅助功能权限不可用，后台与快捷键已关闭。重新授权后请手动开启。"
-        }
         guard !permissionOnly || missing != needsPermission || enabled != backgroundEnabled else { return }
         needsPermission = missing
         if enabled != backgroundEnabled {
             backgroundEnabled = enabled
-            desktop?.setBackgroundEnabled(enabled)
+            links.forEach { $0.control.setBackgroundEnabled(enabled) }
+        }
+        if requested && !enabled {
+            defaults.set(false, forKey: Desk.backgroundKey)
+            issue = "辅助功能权限不可用，后台与快捷键已关闭。重新授权后请手动开启。"
         }
         needsDisplay = true
+        tray?.update()
         guard let window else { return }
         for control in subviews.compactMap({ $0 as? DeskButton }) { control.removeFromSuperview() }
         for b in buttons {
@@ -359,8 +638,8 @@ class Desk: NSView {
     // changes must never hide a window the user reopened from the menu.
     private func hideAfterPairing(_ control: DesktopControl) {
         DispatchQueue.main.async { [weak self, weak control] in
-            guard let self, let control, self.desktop === control, self.shouldHideAfterPairing,
-                  control.hasStatusItem, self.window != nil, self.setup == nil else { return }
+            guard let self, let control, self.links.contains(where: { $0.control === control }), self.shouldHideAfterPairing,
+                  self.tray?.available == true, self.window != nil, self.setup == nil, !self.confirmPlacement, !self.managing, !self.readingHelp else { return }
             NSApp.hide(nil)
         }
     }
@@ -373,14 +652,16 @@ class Desk: NSView {
         else { NSApp.activate(ignoringOtherApps: true) }
     }
     var buttons: [Button] {
+        if managing { return manageButtons() }
         func b(_ x: Int,_ y: Int,_ w: Int,_ txt: String,_ action: Action,_ primary: Bool = false) -> Button {
             Button(rect:NSRect(x:x,y:y,width:w,height:42),name:txt,action:action,primary:primary)
         }
         func placement(at y: Int) -> [Button] {
             guard senderOptions else { return [] }
-            return [Button(rect: NSRect(x:196,y:y,width:114,height:32), name:"B 在左侧",
+            let target = pairingExtra ? "C" : (links.first?.name == "Mac C" ? "C" : "B")
+            return [Button(rect: NSRect(x:196,y:y,width:114,height:32), name:target + " 在左侧",
                            action:.place(.left), primary:desktopSide == .left),
-                    Button(rect: NSRect(x:322,y:y,width:114,height:32), name:"B 在右侧",
+                    Button(rect: NSRect(x:322,y:y,width:114,height:32), name:target + " 在右侧",
                            action:.place(.right), primary:desktopSide == .right),
                     Button(rect: NSRect(x:460,y:y,width:244,height:32),
                            name:backgroundEnabled ? "后台与快捷键 · 已开启" : "后台与快捷键 · 未开启",
@@ -391,14 +672,14 @@ class Desk: NSView {
             var home = [b(59,375,354,"在 B 端生成配对码",.host,true),b(487,375,354,"在 A 端输入配对码",.join),
                         b(680,117,184,mode == .desktop ? "切换到窗口测试" : "切换到桌面控制",.toggleMode)]
             if mode == .desktop && canForget {
-                home.append(b(718,444,146,"忘记设备",.forget))
-                if paused { home.append(b(560,444,146,"恢复自动连接",.resume,true)) }
+                home.append(b(705,446,159,"设备管理 · \(devices.count)",.manage))
+                if paused { home.append(b(545,446,146,"恢复自动连接",.resume,true)) }
             }
             return home
         case .enter:
             if mode == .desktop {
                 return placement(at:339) + [b(95,398,100,"返回",.stop), b(207,398,100,"清空",.clear),
-                    b(319,398,210,"仅连接本次",.connect), b(541,398,264,"连接并记住 B",.connectRemember,true)]
+                    b(319,398,210,"仅连接本次",.connect), b(541,398,264,pairingExtra ? "连接并记住 C" : "连接并记住 B",.connectRemember,true)]
             }
             return [b(176,375,130,"返回",.stop), b(320,375,130,"清空",.clear),
                     b(464,375,260,"确认并请求连接",.connect,true)]
@@ -414,30 +695,55 @@ class Desk: NSView {
             return [b(195,375,180,"拒绝",.stop), b(391,375,314,mode == .desktop ? "允许 A 控制本机桌面" : "允许窗口内测试",.allow,true)]
         case .live:
             if mode == .window { return [b(718,22,146,"结束测试   esc",.stop)] }
-            var actions = [b(718,22,146,"断开连接",.stop)]
+            var actions = [b(718,22,146,links.count == 2 ? "全部断开" : "断开连接",.stop)]
+            if canForget { actions.append(b(36,403,147,"设备管理",.manage)) }
             if role == .sender {
-                actions += placement(at: 356)
-                let label = desktopSide == .left ? "←  立即控制 Mac B" : "立即控制 Mac B  →"
-                actions.append(b(330,408,240,label,.control,true))
+                if links.count == 2 {
+                    actions.append(b(336,346,228,backgroundEnabled ? "后台与快捷键 · 已开启" : "后台与快捷键 · 未开启",.background,backgroundEnabled))
+                    actions.append(b(596,346,137,confirmPlacement ? "交换并确认" : "交换左右",.swap))
+                    if confirmPlacement {
+                        actions.append(b(336,403,228,"确认当前位置",.confirmPlacement,true))
+                    } else {
+                        actions.append(b(206,403,229,"←  控制左侧 Mac",.aim(.left),true))
+                        actions.append(b(465,403,229,"控制右侧 Mac  →",.aim(.right),true))
+                    }
+                } else {
+                    actions += placement(at: 352)
+                    let label = desktopSide == .left ? "←  立即控制左侧 Mac" : "立即控制右侧 Mac  →"
+                    actions.append(b(330,403,240,label,.control,true))
+                    actions.append(b(670,403,194,"＋  添加另一台 Mac",.add))
+                }
             }
             return actions
         default: return [b(347,375,206,"取消配对",.stop)]
         }
     }
+    func stopAll() {
+        // The socket can close between showing a menu and clicking Stop.
+        // Keep the explicit pause effective even in that case.
+        end("已断开所有连接")
+        if canForget {
+            paused = true
+            issue = ""
+            refreshControls()
+        }
+    }
+
     func end(_ message: String = "", pauseReconnect: Bool = true) {
         let s = session
-        if peer != nil, desktop != nil {
-            // Explicit disconnect must not immediately open another session.
-            // A remote restart should still be able to find this machine.
-            paused = pauseReconnect && s?.route.current == true
+        if canForget, !links.isEmpty {
+            paused = pauseReconnect && links.contains { $0.session.route.current }
         }
-        reconnecting = false
+        cancelProbes()
+        let closing = links
+        links.removeAll()
+        closing.forEach { $0.stop() }
+        confirmPlacement = false
+        managing = false
         rememberOnApproval = false
         session = nil
         receiverDisplay = nil
         s?.update = { _ in }
-        desktop?.stop()
-        desktop = nil
         setup = nil
         if let backgroundAlert { window?.endSheet(backgroundAlert.window, returnCode: .abort) }
         s?.stop()
@@ -451,32 +757,51 @@ class Desk: NSView {
         tapStart = nil
         needsDisplay = true
     }
+    private func cancelPairing(_ message: String = "") {
+        guard pairingExtra, let link = links.first else { return end(message, pauseReconnect: false) }
+        session?.update = { _ in }
+        session?.stop()
+        session = nil
+        rememberOnApproval = false
+        setup = nil
+        code.removeAll()
+        interfaceName = link.session.route.link.name
+        desktopSide = link.side
+        scene = .live
+        issue = message
+        needsDisplay = true
+    }
+
     func lostFocus() {
         if setup != nil {
             if setup == .openingSettings { setup = .inSettings }
             if scene == .enter { needsDisplay = true }
             return
         }
-        if desktop != nil || (awaitingApproval && backgroundEnabled && backgroundPermission) { return }
+        if managing { return }
+        if pairingExtra && !awaitingApproval { return cancelPairing() }
+        if (desktop != nil && !pairingExtra) || (awaitingApproval && backgroundEnabled && backgroundPermission) { return }
         if receiverSetup { needsDisplay = true; return }
-        if scene != .home { end("窗口已离开前台，测试已停止") }
+        if scene != .home { cancelPairing("窗口已离开前台，配对或测试已停止") }
     }
     func suspend() {
         suspended = true
-        cancelProbe()
+        cancelProbes()
         if scene != .home {
-            end("系统会话或显示器状态已变化，控制已停止")
-            paused = false
+            let wasPaused = paused
+            end("系统会话或显示器状态已变化，控制已停止", pauseReconnect: false)
+            paused = wasPaused
+            refreshControls()
         }
     }
     func resumeAfterWake() { suspended = false }
     func displaysChanged() {
         guard scene != .home else { return }
-        guard mode == .desktop else { return suspend() }
+        guard mode == .desktop else { return end("屏幕布局已改变，窗口测试已停止") }
         // A can rebuild its local layout. B's coordinates are tied to the
         // original main display, even if its replacement has the same size.
         if role == .sender {
-            desktop?.displaysChanged()
+            links.forEach { $0.control.displaysChanged() }
         } else if let receiverDisplay, receiverDisplay != mainDisplay {
             end("B 端主显示器已变化，请重新配对")
         }
@@ -486,15 +811,22 @@ class Desk: NSView {
             issue = "请完整输入 B 端显示的 \(Invitation.length) 位数字"
             return
         }
-        let found = USBLink.available()
+        let found = USBLink.available().filter { candidate in
+            !links.contains { $0.session.route.link.index == candidate.index }
+        }
         guard found.count == 1, let link = found.first, let route = CableRoute(link) else {
-            issue = USBLink.connectionHint()
+            if found.count > 1 { issue = "只保留本次要配对的 USB 线，连上后再添加另一台 Mac。" }
+            else { issue = links.isEmpty ? USBLink.connectionHint() : "请把另一台 Mac 用第二根 USB 数据线直连到本机。" }
+            needsDisplay = true
             return
         }
         pair(role,route:route,invite:invite,remember:remember)
     }
     func pair(_ role:Role, route:CableRoute, invite:Invitation, remember: Bool = false) {
         guard session == nil, foreground || (role == .receiver && mode == .desktop) else { return }
+        guard !suspended, links.isEmpty || (links.count == 1 && role == .sender &&
+              self.role == .sender && mode == .desktop && links[0].session.route.slot != route.slot) else { return }
+        cancelProbes()
         interfaceName = route.link.name
         self.role = role
         rememberOnApproval = remember && role == .sender && mode == .desktop
@@ -512,45 +844,44 @@ class Desk: NSView {
         s.start(invite)
     }
     private func handle(_ u: SessionUpdate) {
-        guard foreground || receiverSetup || desktop != nil || reconnecting ||
+        guard foreground || receiverSetup ||
               (awaitingApproval && backgroundEnabled && backgroundPermission)
-        else { return end("配对窗口已离开前台，请重新开始") }
+        else { return cancelPairing("配对窗口已离开前台，请重新开始") }
         switch u {
         case .listening: scene = .showing
         case .pairing: scene = .waiting
         case .prompt: code.removeAll(); scene = .consent
         case .active:
             code.removeAll()
-            scene = .live
-            if mode == .desktop, let session {
-                let control = DesktopControl(session: session, side: desktopSide, backgroundEnabled: backgroundEnabled)
-                control.showWindow = { [weak self] in self?.showWindow() }
-                control.changed = { [weak self, weak control] in
-                    self?.issue = control?.hint ?? ""
-                    self?.needsDisplay = true
+            if mode == .desktop, let s = session {
+                guard role == .sender || (hasPermission && receiverDisplay == mainDisplay) else {
+                    return cancelPairing("接收端权限或显示器已变化，请重新配对。")
                 }
-                desktop = control
-                control.start()
+                self.session = nil
+                var card: DeviceCard?
+                var warning = ""
                 if rememberOnApproval {
                     rememberOnApproval = false
                     do {
-                        guard let credential = session.rememberedPeer else { throw CocoaError(.fileReadCorruptFile) }
-                        try remember(credential)
+                        guard let credential = s.rememberedPeer else { throw CocoaError(.fileReadCorruptFile) }
+                        try book.save(credential, side: desktopSide)
+                        card = devices.first { $0.id == credential.id }
+                        monitorUSB()
+                    } catch PeerStoreError.full {
+                        warning = "本次已连接。设备记录已满，请先移除不用的记录。"
                     } catch {
-                        issue = "已连接，但钥匙串未保存设备。下次请重新配对并记住对方。"
-                        needsDisplay = true
-                        return
+                        warning = "本次已连接，但钥匙串未保存设备。请在下次配对时重新记住。"
                     }
                 }
-                hideAfterPairing(control)
+                attach(s, card: card, side: desktopSide, warning: warning)
             } else {
+                scene = .live
                 surface = Surface()
                 if let p = pointerInView(), NSEvent.pressedMouseButtons == 0 { move(p) }
             }
         case .display(let f):
-            if let desktop { return desktop.receive(f) }
             if scene == .live, role == .receiver { surface.receive(f) }
-        case .closed(let msg): return end(msg, pauseReconnect: session?.userStopped == true)
+        case .closed(let msg): return cancelPairing(msg)
         }
         needsDisplay = true
     }
@@ -566,33 +897,26 @@ class Desk: NSView {
             return
         }
         issue = ""
-        if scene == .home && reconnecting {
-            cancelProbe()
-            if a == .host {
-                // Discovery closes its socket on the main queue. Give the
-                // cancellation handler a turn before rebinding the B port.
-                retryAfter = ProcessInfo.processInfo.systemUptime + 1
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.scene == .home, !self.suspended, self.session == nil else { return }
-                    self.act(.host)
-                }
-                return
-            }
-        }
+        if managing { return manageAction(a) }
+        if a == .manage { return manage() }
+        if scene == .home && !probes.isEmpty { cancelProbes() }
         switch (scene,a) {
-        case (.home,.resume) where peer != nil:
-            paused = false
-            retryAfter = 0
-            refreshControls()
+        case (.home,.resume) where savedRole != nil: resumeAutomatic()
         case (.home,.forget) where canForget:
-            reconnectTimer?.invalidate()
-            reconnectTimer = nil
-            peer = nil
-            paused = false
-            defaults.set(false, forKey: Desk.automaticKey)
-            do { try peerStore.forget(); issue = "已忘记设备，自动连接已关闭。" }
-            catch { issue = "自动连接已关闭，未能从钥匙串删除凭据。" }
+            removeAllPairings()
+        case (.live,.add) where links.count == 1 && role == .sender:
+            cancelProbes()
+            desktopSide = links[0].side.opposite
+            code.removeAll()
+            scene = .enter
+        case (.live,.swap): swapSides()
+        case (.live,.confirmPlacement):
+            for link in links { position(link, at: link.side) }
+            confirmPlacement = false
+            syncCapture()
             refreshControls()
+        case (.live,.aim(let side)):
+            links.first { $0.side == side }?.control.enter()
         case (.home,.toggleMode): mode = mode == .desktop ? .window : .desktop
         case (.home,.host): open(.receiver)
         case (.home,.join):
@@ -605,9 +929,13 @@ class Desk: NSView {
         case (.enter,.background), (.live,.background): toggleBackground()
         case (.enter,.place(let side)), (.live,.place(let side)):
             guard mode == .desktop, role == .sender, desktopSide != side else { return }
+            if pairingExtra && links.first?.side == side {
+                issue = "这一侧已有设备，请选择另一侧。连接后可交换左右位置。"
+                return
+            }
             desktopSide = side
-            defaults.set(side.rawValue, forKey: Desk.sideKey)
-            desktop?.setSide(side)
+            if !pairingExtra { defaults.set(side.rawValue, forKey: Desk.sideKey) }
+            if scene == .live, links.count == 1 { position(links[0], at: side) }
             refreshControls()
         case (.enter,.clear): code.removeAll()
         case (.enter,.connect): open(.sender)
@@ -626,6 +954,7 @@ class Desk: NSView {
             approveDesktop()
         case (.consent,.allow): session?.approve()
         case (.live,.control): desktop?.enter()
+        case (_,.stop) where pairingExtra: cancelPairing()
         case (_,.stop): end()
         default: break
         }
@@ -633,6 +962,11 @@ class Desk: NSView {
     }
 
     private func approveDesktop() {
+        guard !secureInput else {
+            issue = "正在使用安全输入，请离开密码输入框再确认。"
+            needsDisplay = true
+            return
+        }
         guard let display = receiverDisplay, display == mainDisplay,
               let width = UInt16(exactly: display.bounds.width), width > 1,
               let height = UInt16(exactly: display.bounds.height), height > 1 else {
@@ -709,7 +1043,11 @@ class Desk: NSView {
     }
     override func keyDown(with e: NSEvent) {
         guard foreground, setup == nil else { return }
-        if e.keyCode == 53 { end(); return }
+        if e.keyCode == 53 {
+            if managing { manage() } else if pairingExtra { cancelPairing() } else { end() }
+            return
+        }
+        guard !managing else { return }
         guard !e.isARepeat, e.modifierFlags.intersection([.command,.control,.option,.function]).isEmpty else { return }
         guard let chars = e.characters, chars.utf8.count == 1, let byte = chars.utf8.first else {
             if scene == .enter { issue = "配对码只能输入数字 0 到 9"; needsDisplay = true }

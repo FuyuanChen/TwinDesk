@@ -3,41 +3,42 @@ import Carbon.HIToolbox
 
 /// Lives only between explicit approval and disconnect. The receiving Mac
 /// always retains a local disconnect action, even when another app has focus.
-final class DesktopControl: NSObject, NSMenuDelegate {
+final class DesktopControl {
     private let session: Session
     private var capture: DesktopCapture?
     private var output: DesktopOutput?
     private var check: Timer?
-    private var item: NSStatusItem?
-    private weak var modeItem: NSMenuItem?
     private var backgroundEnabled: Bool
-    private var menuOpen = false
-    private var hotKey: EventHotKeyRef?
-    private var handler: EventHandlerRef?
     private var activity: NSObjectProtocol?
     private(set) var remote = false
     private(set) var hint = ""
-    var canStopWithShortcut: Bool { hotKey != nil }
-    var hasStatusItem: Bool { item?.isVisible == true && item?.button != nil && item?.menu != nil }
-    var showWindow: () -> Void = {}
     var changed: () -> Void = {}
+    // The owner of multiple sessions arbitrates entry on the main thread.
+    // A pending foreground activation also owns the pointer.
+    #if LAB_TESTING
+    var testEngaged = false
+    private(set) var testReceived = [CGEvent]()
+    private var isLoopbackTest: Bool { session.route.link.name == "lo0" }
+    #endif
+    var engaged: Bool {
+        #if LAB_TESTING
+        if isLoopbackTest { return testEngaged }
+        #endif
+        return capture?.engaged ?? remote
+    }
+    var canEnter: () -> Bool = { true }
+    var disconnectAll: (() -> Void)?
 
-    // Either a settings sheet or a menu can be open when the other closes.
+    // Editing trust settings must never be possible with forwarded input.
+    // Close an active stream before exposing the receiver's controls. An
+    // idle stream may stay paired until an actual input arrives.
     var configuring = false {
-        didSet { updateCapturePause() }
-    }
-    private func updateCapturePause() {
-        let paused = configuring || menuOpen
-        if let capture, capture.configuring != paused { capture.configuring = paused }
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        menuOpen = true
-        updateCapturePause()
-    }
-    func menuDidClose(_ menu: NSMenu) {
-        menuOpen = false
-        updateCapturePause()
+        didSet {
+            if let capture, capture.configuring != configuring { capture.configuring = configuring }
+            if session.role == .receiver, configuring, remote {
+                stopReceiving("本机正在操作菜单或设备管理，已停止接收键鼠。")
+            }
+        }
     }
 
     init(session: Session, side: DesktopSide, backgroundEnabled: Bool) {
@@ -45,48 +46,40 @@ final class DesktopControl: NSObject, NSMenuDelegate {
         self.backgroundEnabled = backgroundEnabled
         if session.role == .sender {
             capture = DesktopCapture(session: session, side: side, backgroundEnabled: backgroundEnabled)
+            capture?.canEnter = { [weak self] in self?.canEnter() == true }
+            capture?.emergencyStop = { [weak self] in self?.emergencyStop() }
         }
-    }
-
-    func makeMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.delegate = self
-        menu.autoenablesItems = false
-        menu.addItem(withTitle: "显示 TwinDesk", action: #selector(reveal), keyEquivalent: "").target = self
-        let mode = menu.addItem(withTitle: "TwinDesk", action: nil, keyEquivalent: "")
-        mode.isEnabled = false
-        modeItem = mode
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "断开连接", action: #selector(end), keyEquivalent: "").target = self
-        return menu
     }
 
     func start() {
         #if LAB_TESTING
         // Offscreen pairing tests must not take over real input or install a hot key.
-        if session.route.link.name == "lo0" { return }
+        if isLoopbackTest {
+            if session.role == .receiver {
+                output = DesktopOutput { [weak self] event in self?.testReceived.append(event) }
+            }
+            return
+        }
         #endif
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                         reason: "TwinDesk USB desktop session")
-        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.menu = makeMenu()
-        item = status
-        installShortcut()
         updateStatus(false)
         if let source = capture {
             source.changed = { [weak self] active in self?.updateStatus(active) }
             source.activationFailed = { [weak self] failure in
                 self?.hint = failure.message
-                self?.item?.button?.title = "◼ A · " + failure.label
-                self?.item?.button?.toolTip = failure.message
-                self?.modeItem?.title = "Mac A · " + failure.label
                 self?.changed()
             }
             source.start()
         } else {
             output = DesktopOutput()
-            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-                if !CGPreflightPostEventAccess() { self?.session.stop("辅助功能权限已关闭，已结束控制") }
+            let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                if !CGPreflightPostEventAccess() {
+                    self.stopReceiving("辅助功能权限已关闭，已结束控制")
+                } else if self.remote && IsSecureEventInputEnabled() {
+                    self.stopReceiving("B 正在使用安全输入，已结束控制")
+                }
             }
             check = timer
             RunLoop.main.add(timer, forMode: .common)
@@ -96,13 +89,6 @@ final class DesktopControl: NSObject, NSMenuDelegate {
     private func updateStatus(_ active: Bool) {
         hint = ""
         remote = active
-        let sender = session.role == .sender
-        let label = sender ? (active ? "B" : "A") : (active ? "A 控制中" : "B 已连接")
-        item?.button?.title = "◼ " + label
-        item?.button?.toolTip = "TwinDesk · 显示窗口或断开连接"
-        modeItem?.title = sender
-            ? (backgroundEnabled ? "Mac A · 后台与快捷键已开启" : "Mac A · 仅前台使用")
-            : (active ? "Mac B · A 正在控制" : "Mac B · 已连接")
         changed()
     }
 
@@ -117,40 +103,48 @@ final class DesktopControl: NSObject, NSMenuDelegate {
     func resignFocus() { capture?.resignFocus() }
     func displaysChanged() { capture?.displaysChanged() }
 
+    private func stopReceiving(_ message: String) {
+        check?.invalidate()
+        check = nil
+        output?.releaseAll()
+        output = nil
+        remote = false
+        session.stop(message)
+    }
+
+    private func validateReceiver() -> Bool {
+        #if LAB_TESTING
+        if isLoopbackTest { return true } // start() always uses an in-memory sink on this route.
+        #endif
+        if IsSecureEventInputEnabled() {
+            stopReceiving("B 正在使用安全输入，已结束控制")
+            return false
+        }
+        if !remote && !CGPreflightPostEventAccess() {
+            stopReceiving("辅助功能权限已关闭，已结束控制")
+            return false
+        }
+        return true
+    }
+
     func receive(_ frame: Frame) {
         guard let output else { return }
         switch frame {
         case .desktop(let input):
-            guard output.apply(input) else { return session.stop("无法应用键鼠事件，已结束控制") }
+            guard !configuring else { return stopReceiving("设备管理期间已停止接收键鼠。") }
+            guard validateReceiver() else { return }
+            guard output.apply(input) else { return stopReceiving("无法应用键鼠事件，已结束控制") }
             if !remote { updateStatus(true) }
         case .leave:
             output.releaseAll()
             updateStatus(false)
-        default: session.stop("意外的桌面控制消息")
+        default: stopReceiving("意外的桌面控制消息")
         }
     }
 
-    @objc private func reveal() { showWindow() }
-    @objc private func end() { session.disconnect() }
-
-    // Keep the emergency shortcut available even when the pointer is local.
-    private func installShortcut() {
-        var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let callback: EventHandlerUPP = { _, event, context in
-            guard let event, let context else { return OSStatus(eventNotHandledErr) }
-            var id = EventHotKeyID()
-            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
-                  id.signature == 0x5457444b, id.id == 1 else { return OSStatus(eventNotHandledErr) }
-            let control = Unmanaged<DesktopControl>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async { [weak control] in control?.end() }
-            return noErr
-        }
-        guard InstallEventHandler(GetApplicationEventTarget(), callback, 1, &type,
-                                  Unmanaged.passUnretained(self).toOpaque(), &handler) == noErr else { return }
-        let id = EventHotKeyID(signature: 0x5457444b, id: 1)
-        RegisterEventHotKey(UInt32(kVK_ANSI_Period), UInt32(controlKey | optionKey | cmdKey),
-                            id, GetApplicationEventTarget(), 0, &hotKey)
+    private func emergencyStop() {
+        if let disconnectAll { disconnectAll() }
+        else { session.disconnect() }
     }
 
     func stop() {
@@ -160,20 +154,12 @@ final class DesktopControl: NSObject, NSMenuDelegate {
         check = nil
         output?.releaseAll()
         output = nil
-        if let hotKey { UnregisterEventHotKey(hotKey) }
-        hotKey = nil
-        if let handler { RemoveEventHandler(handler) }
-        handler = nil
-        if let item {
-            item.menu?.delegate = nil
-            if menuOpen { item.menu?.cancelTracking() }
-            item.menu = nil
-            NSStatusBar.system.removeStatusItem(item)
-        }
-        menuOpen = false
-        modeItem = nil
-        item = nil
-        showWindow = {}
+        canEnter = { false }
+        disconnectAll = nil
+        remote = false
+        #if LAB_TESTING
+        testEngaged = false
+        #endif
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
     }

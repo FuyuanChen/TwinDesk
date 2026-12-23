@@ -9,6 +9,9 @@ private final class PairingDesk: Desk {
         reply(promptCount > 1)
     }
     var promptCount = 0
+    var shown = 0
+    override var hasPermission: Bool { true }
+    override func showWindow() { shown += 1 }
 }
 
 // Opt-in WindowServer integration test. Never activate the app, detach,
@@ -20,6 +23,16 @@ struct ControlWindowTests {
         NSApp.setActivationPolicy(.prohibited)
         testPlacementButtons()
         testMenu()
+        if CommandLine.arguments.contains("--controls-only") { return }
+        // A locked session cannot target our transparent foreground window.
+        // In strict mode report the unmet precondition, never claim a hit.
+        let info = CGSessionCopyCurrentDictionary() as? [String: Any]
+        if info?["CGSSessionScreenIsLocked"] as? Bool == true {
+            let strict = !CommandLine.arguments.contains("--allow-locked-skip")
+            print((strict ? "FAIL: " : "SKIP: ") + "WindowServer hit test requires an unlocked screen")
+            if strict { exit(1) }
+            return
+        }
         guard let screen = NSScreen.screens.first else { fatalError("No display") }
         let frame = screen.frame
         let display = CaptureScreen(id: CGMainDisplayID(), frame: frame, bounds: CGDisplayBounds(CGMainDisplayID()))
@@ -50,22 +63,53 @@ struct ControlWindowTests {
     }
 
     static func testMenu() {
-        let session = Session(route: .loopback(39010), role:.sender, mode:.desktop)
-        let control = DesktopControl(session:session, side:.right, backgroundEnabled:true)
-        var shown = 0, ended = 0
-        control.showWindow = { shown += 1 }
-        session.update = { if case .closed = $0 { ended += 1 } }
-        let menu = control.makeMenu()
-        control.menuWillOpen(menu)
-        control.configuring = true
-        control.menuDidClose(menu)
-        precondition(control.configuring)
-        control.configuring = false
-        menu.performActionForItem(at: menu.indexOfItem(withTitle:"显示 TwinDesk"))
-        precondition(shown == 1 && ended == 0)
-        menu.performActionForItem(at: menu.indexOfItem(withTitle:"断开连接"))
-        precondition(ended == 1)
-        print("PASS: status menu opens the window without ending the session, explicit disconnect works")
+        let suite = "local.twindesk.tray.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "senderBackgroundEnabled")
+        let rect = NSRect(origin: .zero, size: Desk.size)
+        let a = PairingDesk(frame: rect, defaults: defaults)
+        let b = PairingDesk(frame: rect, defaults: defaults)
+        let tray = DeskMenu(desk: a)
+        let menu = tray.menu
+        tray.menuNeedsUpdate(menu)
+        precondition(menu.indexOfItem(withTitle: "尚未连接") != -1 && !tray.available)
+        func wait(_ check: @autoclosure () -> Bool) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            while !check() {
+                precondition(ProcessInfo.processInfo.systemUptime < deadline)
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+        }
+        let route = CableRoute.loopback(UInt16.random(in: 44000...48999))
+        let invitation = Invitation()
+        a.act(.join)
+        b.pair(.receiver, route: route, invite: invitation)
+        wait(b.scene == .showing)
+        a.pair(.sender, route: route, invite: invitation, remember: true)
+        wait(b.scene == .consent)
+        b.act(.allowRemember)
+        wait(a.links.count == 1 && b.links.count == 1)
+        tray.menuNeedsUpdate(menu)
+        tray.menuWillOpen(menu)
+        precondition(!a.links[0].control.canEnter() && !tray.hasShortcut)
+        a.readingHelp = true
+        tray.menuDidClose(menu)
+        precondition(a.links[0].control.configuring)
+        a.readingHelp = false
+        precondition(a.links[0].control.canEnter())
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "显示 TwinDesk"))
+        precondition(a.shown == 1 && a.links.count == 1)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "管理已记住的设备…"))
+        precondition(a.shown == 2 && a.managing && !a.links[0].control.canEnter())
+        a.act(.manage)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "断开所有连接"))
+        wait(b.scene == .home)
+        precondition(a.paused && a.links.isEmpty)
+        tray.menuNeedsUpdate(menu)
+        menu.performActionForItem(at: menu.indexOfItem(withTitle: "恢复自动连接"))
+        precondition(!a.paused)
+        print("PASS: actual DeskMenu opens window, pauses for settings, disconnects and resumes without global hotkeys")
     }
 
     // Use the native buttons in an unordered window, without USB or any peers.
