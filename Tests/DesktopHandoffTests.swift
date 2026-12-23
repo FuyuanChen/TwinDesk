@@ -27,6 +27,11 @@ struct DesktopHandoffTests {
         precondition(calls == ["hide", "detach", "warp", "connect", "show"] && retries.isEmpty)
         precondition(!lock.hidden && !lock.detached)
 
+        calls = []
+        lock.acquire(detach: false)
+        precondition(lock.hidden && !lock.detached && lock.release(to: nil))
+        precondition(calls == ["hide", "show"] && retries.isEmpty)
+
         // An inactive process can be refused both operations. No hide
         // count or explicit detachment is then owed to WindowServer.
         calls = []
@@ -238,7 +243,37 @@ struct DesktopHandoffTests {
             fast.setDoubleValueField(.eventUnacceleratedPointerMovementX, value: Double(32 * sign))
             let real = NSEvent(cgEvent: fast)!
             precondition(second.remoteInput(real).deltaX == CGFloat(48 * sign))
+
+            // 48 points of system repositioning combined with a physical
+            // 10-point push into B must not produce a 38-point return to A.
+            local = entry
+            let lock = DesktopCursorAnchor(on: screen, read: { local }, warp: { local = $0; return true })!
+            let crossed = DesktopHandoff(cursor: lock)
+            var stream = DesktopStream(size: CGSize(width: 1440, height: 901), verticalFraction: 0.5,
+                                       now: 0, side: side)
+            _ = stream.begin([])
+            var time: TimeInterval = 0
+            var last = [Frame]()
+            crossed.deliver = { e in
+                time += 0.006
+                last = stream.handle(e, now: time)
+            }
+            crossed.forward(motion(.mouseMoved, at: entry, dx: -10 * sign, dy: 0))
+            let parked = CGPoint(x: entry.x + CGFloat(sign * 48), y: entry.y)
+            precondition(crossed.parkCursor(at: parked))
+            let combined = motion(.mouseMoved, at: parked, dx: 38 * sign, dy: 0).cgEvent!
+            combined.setDoubleValueField(.eventUnacceleratedPointerMovementX, value: Double(-10 * sign))
+            crossed.forward(NSEvent(cgEvent: combined)!)
+            precondition(!stream.closed && last == [.desktop(.move(side == .left ? 1399 : 40, 450))])
+            crossed.panelLost()
+            local.x += 5
+            crossed.forward(motion(.mouseMoved, at: parked, dx: 38 * sign, dy: 0))
+            precondition(!stream.closed && local == parked)
+            crossed.forward(motion(.mouseMoved, at: parked, dx: 10 * sign, dy: 0))
+            precondition(last == [.leave] && stream.returnOverflow == 8)
+            crossed.stop()
         }
+        print("PASS: fast entry survives a reversed parking sample, panel loss and a 2 + 8 return")
         print("PASS: only remove a matched parking delta once, preserve physical motion in both directions")
 
         let manual = CGPoint(x: -650, y: 202.5)

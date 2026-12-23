@@ -181,7 +181,21 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                 nextPermissionCheck = now + 0.125
                 if let reason = DesktopHandoff.blocker { return interrupted(reason) }
             }
-            guard panel?.update(now: now, park: handoff.parkCursor) == true else { return interrupted(.cursor) }
+            if let panel {
+                let outcome = panel.update(now: now, park: handoff.parkCursor)
+                guard self.handoff === handoff else { return }
+                switch outcome {
+                case .ready: break
+                case .unavailable:
+                    // A Space change may obscure just the cosmetic panel.
+                    // Keep the event filter and the verified position lock.
+                    self.panel = nil
+                    handoff.panelLost()
+                    panel.dismiss()
+                case .failed: return interrupted(.cursor)
+                }
+            }
+            guard self.handoff === handoff else { return }
             guard handoff.checkCursor() else { return interrupted(.cursor) }
             capsLock.tick()
             emit(stream?.flush(now: now) ?? [])
@@ -222,18 +236,20 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         }
         watcher?.stop()
         watcher = nil
-        startControlTimer()
         self.fraction = fraction
         entryScreen = screen
         if backgroundEnabled {
             startHandoff(on: screen)
             return
         }
-        deadline = ProcessInfo.processInfo.systemUptime + 1.5
         let overlay = ControlWindow(screen: screen, at: NSEvent.mouseLocation)
+        guard running, entryScreen == screen, !configuring, window == nil else { return }
         window = overlay
         overlay.delegate = self
         overlay.makeKeyAndOrderFront(nil)
+        guard window === overlay, running else { return }
+        deadline = ProcessInfo.processInfo.systemUptime + 1.5
+        startControlTimer()
         if NSApp.isActive && overlay.isKeyWindow { capture(overlay) }
     }
 
@@ -257,15 +273,23 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             }
         }
         if let reason = transfer.start() { return interrupted(reason) }
+        guard running, entryScreen == screen, !configuring, handoff == nil else {
+            transfer.stop()
+            return
+        }
         handoff = transfer
         nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.125
         // Install the filter first. The timer moves the pointer off the edge
         // only after WindowServer confirms the nonactivating panel owns it.
         self.panel = panel
         panel.present()
+        // AppKit may process a disconnect or focus change while ordering
+        // a window. Do not acquire the mouse after the owner has gone.
+        guard handoff === transfer, self.panel === panel, running else { return }
         pointer = DesktopPointerLock.shared
-        pointer?.acquire()
+        pointer?.acquire(detach: NSApp.isActive && !NSApp.isHidden)
         guard transfer.checkCursor() else { return interrupted(.cursor) }
+        startControlTimer()
         beginStream()
     }
 

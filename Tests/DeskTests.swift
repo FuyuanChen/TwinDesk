@@ -131,6 +131,7 @@ struct DeskTests {
         }
         let desk = sender(trusted: false)
         precondition(!desk.backgroundEnabled && desk.buttons.contains { $0.action == .background })
+        precondition(desk.backgroundTitle == "后台与快捷键 · 待授权")
         precondition(desk.prompt != nil && !desk.settingsOpened)
         desk.answer(false)
         precondition(sender(trusted: true).prompt == nil) // Respect the foreground-only choice.
@@ -152,6 +153,26 @@ struct DeskTests {
         precondition(desk.prompt != nil && !desk.backgroundEnabled)
         desk.answer(false)
         precondition(!desk.backgroundEnabled)
+        precondition(desk.backgroundTitle == "后台与快捷键 · 待确认")
+        // If AppKit's key-window callback precedes activation, a direct
+        // retry must still work. A delayed grant must not enable input.
+        desk.trusted = false
+        desk.act(.background)
+        desk.answer(true)
+        desk.active = false
+        desk.lostFocus()
+        desk.regainedFocus()
+        desk.active = true
+        desk.act(.background)
+        precondition(desk.prompt != nil && !desk.backgroundEnabled)
+        desk.answer(true)
+        desk.lostFocus()
+        desk.regainedFocus()
+        precondition(desk.backgroundTitle == "后台与快捷键 · 待授权" && !desk.issue.isEmpty)
+        desk.trusted = true
+        desk.refreshControls(permissionOnly: true)
+        precondition(desk.backgroundTitle == "后台与快捷键 · 待确认" && desk.issue.isEmpty)
+        precondition(!desk.backgroundEnabled && desk.prompt == nil && desk.code == Array("1".utf8))
         desk.act(.background)
         desk.trusted = false
         desk.answer(true)

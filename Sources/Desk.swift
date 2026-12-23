@@ -82,6 +82,12 @@ class Desk: NSView {
     }
     private var backgroundAlert: NSAlert?
     var backgroundPermission: Bool { AXIsProcessTrusted() }
+    private var backgroundAuthorized = false
+    private static let permissionHint = "若开关已开，请退出后从访达双击 TwinDesk Lab.app，再点「后台与快捷键」。"
+    var backgroundTitle: String {
+        if backgroundEnabled { return "后台与快捷键 · 已开启" }
+        return backgroundAuthorized ? "后台与快捷键 · 待确认" : "后台与快捷键 · 待授权"
+    }
     var senderOptions: Bool {
         mode == .desktop && role == .sender && (scene == .enter || scene == .live)
     }
@@ -526,20 +532,27 @@ class Desk: NSView {
     }
 
     func refreshControls(permissionOnly: Bool = false) {
-        if !receiverSetup {
+        let senderVisible = senderOptions && (foreground || setup == .inSettings || setup == .openingSettings)
+        if !receiverSetup && !senderVisible {
             permissionTimer?.invalidate()
             permissionTimer = nil
         } else if permissionTimer == nil {
             // Use the default run loop mode so a permission update can't
             // replace native buttons while AppKit is tracking a press.
             permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                self?.refreshControls(permissionOnly: true)
+                guard let self else { return }
+                if self.setup == .inSettings && self.foreground { self.regainedFocus() }
+                else { self.refreshControls(permissionOnly: true) }
             }
         }
         let missing = receiverSetup && !hasPermission
         let requested = (senderOptions || awaitingApproval) && defaults.bool(forKey: Desk.backgroundKey)
-        let enabled = requested && backgroundPermission
-        guard !permissionOnly || missing != needsPermission || enabled != backgroundEnabled else { return }
+        let authorized = (senderOptions || requested) && backgroundPermission
+        let enabled = requested && authorized
+        guard !permissionOnly || missing != needsPermission || enabled != backgroundEnabled ||
+            authorized != backgroundAuthorized else { return }
+        backgroundAuthorized = authorized
+        if authorized && issue == Desk.permissionHint { issue = "" }
         needsPermission = missing
         if enabled != backgroundEnabled {
             backgroundEnabled = enabled
@@ -583,7 +596,7 @@ class Desk: NSView {
                 toggleBackground()
                 return
             }
-            issue = "尚未获得辅助功能权限。你仍可使用前台控制。"
+            issue = Desk.permissionHint
         }
         refreshControls(permissionOnly: true)
         needsDisplay = true // Reveal the code again after returning from Settings.
@@ -593,12 +606,23 @@ class Desk: NSView {
         let alert = NSAlert()
         alert.messageText = "在 A 使用其他应用时也能跨屏？"
         alert.informativeText = "开启「后台与快捷键」后，连接成功会自动收起窗口，可从菜单栏 ◼ 重新打开。双方确认连接且指针进入 B 时，A 才会把键鼠输入和快捷键发给 B。按 Esc 返回 A 即停止转发。A 会记住此选择。"
-            + (trusted ? "" : "\n\n请在「辅助功能」中允许 TwinDesk Lab。若列表里没有，请点「＋」添加「应用程序」中的 TwinDesk Lab。返回后再确认开启。")
+            + (trusted ? "\n\n辅助功能已授权，请确认开启。"
+               : "\n\n请在「辅助功能」中允许当前这份 TwinDesk Lab，然后回来确认开启。若开关已开，请退出后从访达双击应用，避免直接运行内部启动文件。\n\n\(Bundle.main.bundleURL.path)")
         alert.addButton(withTitle: "仅前台使用")
         alert.addButton(withTitle: trusted ? "确认开启" : "打开辅助功能设置")
+        if !trusted { alert.addButton(withTitle: "在访达中显示当前应用") }
         backgroundAlert = alert
         alert.beginSheetModal(for: window) { [weak self] result in
-            self?.backgroundAlert = nil
+            guard let self, self.backgroundAlert === alert else { return }
+            self.backgroundAlert = nil
+            if result == .alertThirdButtonReturn && !trusted && self.setup == .confirming {
+                // Visiting Finder must not discard the entered digits or
+                // restart capture while the user is reviewing the app.
+                self.setup = .openingSettings
+                self.refreshControls(permissionOnly: true)
+                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                return
+            }
             reply(result == .alertSecondButtonReturn)
         }
     }
@@ -606,6 +630,14 @@ class Desk: NSView {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         else { return false }
         return NSWorkspace.shared.open(url)
+    }
+    func requestBackgroundFromMenu() {
+        showWindow()
+        guard senderOptions, !managing, !readingHelp, setup != .confirming,
+              window?.attachedSheet == nil, !backgroundEnabled else { return }
+        setup = nil
+        issue = ""
+        toggleBackground()
     }
     private func toggleBackground() {
         guard senderOptions, setup == nil else { return }
@@ -623,7 +655,10 @@ class Desk: NSView {
                 // The sheet itself can also trigger a focus change. Resume
                 // switching only after a separate trip to Settings and back.
                 self.setup = .openingSettings
-                if self.openBackgroundSettings() { return }
+                if self.openBackgroundSettings() {
+                    self.refreshControls(permissionOnly: true)
+                    return
+                }
                 self.issue = "请手动打开「系统设置 → 隐私与安全性 → 辅助功能」。"
             } else if accepted {
                 if self.backgroundPermission { self.defaults.set(true, forKey: Desk.backgroundKey) }
@@ -664,7 +699,7 @@ class Desk: NSView {
                     Button(rect: NSRect(x:322,y:y,width:114,height:32), name:target + " 在右侧",
                            action:.place(.right), primary:desktopSide == .right),
                     Button(rect: NSRect(x:460,y:y,width:244,height:32),
-                           name:backgroundEnabled ? "后台与快捷键 · 已开启" : "后台与快捷键 · 未开启",
+                           name:backgroundTitle,
                            action:.background, primary:backgroundEnabled)]
         }
         switch scene {
@@ -699,7 +734,7 @@ class Desk: NSView {
             if canForget { actions.append(b(36,403,147,"设备管理",.manage)) }
             if role == .sender {
                 if links.count == 2 {
-                    actions.append(b(336,346,228,backgroundEnabled ? "后台与快捷键 · 已开启" : "后台与快捷键 · 未开启",.background,backgroundEnabled))
+                    actions.append(b(336,346,228,backgroundTitle,.background,backgroundEnabled))
                     actions.append(b(596,346,137,confirmPlacement ? "交换并确认" : "交换左右",.swap))
                     if confirmPlacement {
                         actions.append(b(336,403,228,"确认当前位置",.confirmPlacement,true))
@@ -888,7 +923,7 @@ class Desk: NSView {
     func act(_ a: Action) {
         // Opening Settings may succeed without it ever becoming the key app.
         // A fresh click back in our own window must still work in that case.
-        if setup == .openingSettings && foreground { setup = nil }
+        if (setup == .openingSettings || setup == .inSettings) && foreground { setup = nil }
         guard setup == nil || a == .stop else { return }
         guard foreground || (scene == .home && mode == .desktop && a == .host) ||
               a == .toggleMode || a == .stop else {

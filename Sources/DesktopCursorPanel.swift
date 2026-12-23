@@ -64,26 +64,28 @@ final class DesktopCursorPanel: NSPanel {
 
     // WindowServer publishes the hit region asynchronously, including when
     // the application was hidden after pairing. Keep forwarding in the meantime.
-    func update(now: TimeInterval, park: (CGPoint) -> Bool) -> Bool {
-        guard presented else { return false }
-        guard now >= nextCheck else { return true }
+    enum Update { case ready, unavailable, failed }
+
+    func update(now: TimeInterval, park: (CGPoint) -> Bool) -> Update {
+        guard presented else { return .unavailable }
+        guard now >= nextCheck else { return .ready }
         nextCheck = now + (parked ? 0.125 : DesktopEdge.tickInterval)
         guard isVisible, NSWindow.windowNumber(at: centerPoint, belowWindowWithWindowNumber: 0) == windowNumber
         else {
-            if let deadline { return now < deadline }
+            if let deadline { return now < deadline ? .ready : .unavailable }
             deadline = now + 1.5
             if parked { orderFrontRegardless() }
-            return true
+            return .ready
         }
         deadline = nil
         if !parked {
             selectCursor(Self.blank)
-            guard park(target) else { selectCursor(.arrow); return false }
+            guard park(target) else { selectCursor(.arrow); return .failed }
             parked = true
         }
         // Other apps may change the onscreen image without moving the cursor.
         refreshCursor()
-        return true
+        return .ready
     }
 
     override func mouseEntered(with event: NSEvent) { refreshCursor() }

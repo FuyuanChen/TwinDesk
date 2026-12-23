@@ -68,7 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.regainedFocus()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard !flag else { return true }
+        // A small capture window may be the only visible window.
+        guard let window, !window.isVisible || window.isMiniaturized || sender.isHidden else { return true }
         view.showWindow()
         return false
     }
@@ -89,7 +90,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.end()
         DesktopPointerLock.shared.recover()
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool {
+        tray?.available != true
+    }
 }
 @main
 struct TwinDeskLab {

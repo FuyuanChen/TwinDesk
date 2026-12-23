@@ -91,11 +91,11 @@ struct ControlWindowTests {
                 while !panel.parked {
                     precondition(ProcessInfo.processInfo.systemUptime < deadline)
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
-                    precondition(panel.update(now: ProcessInfo.processInfo.systemUptime, park: transfer.parkCursor))
+                    precondition(panel.update(now: ProcessInfo.processInfo.systemUptime, park: transfer.parkCursor) == .ready)
                 }
                 precondition(!NSApp.isActive && NSApp.isHidden == wasHidden && !panel.isKeyWindow)
                 precondition(position == panel.target && transfer.checkCursor())
-                precondition(panel.update(now: ProcessInfo.processInfo.systemUptime + 0.25) { _ in fatalError("duplicate parking") })
+                precondition(panel.update(now: ProcessInfo.processInfo.systemUptime + 0.25) { _ in fatalError("duplicate parking") } == .ready)
                 selected = .arrow // another app reasserted its cursor without changing location
                 panel.refreshCursor()
                 precondition(selected === DesktopCursorPanel.blank)
@@ -108,16 +108,48 @@ struct ControlWindowTests {
                     RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
                 }
                 let lost = ProcessInfo.processInfo.systemUptime + 1
-                precondition(panel.update(now: lost, park: transfer.parkCursor))
-                precondition(!panel.update(now: lost + 2, park: transfer.parkCursor))
-                transfer.stop()
+                precondition(panel.update(now: lost, park: transfer.parkCursor) == .ready)
+                precondition(panel.update(now: lost + 2, park: transfer.parkCursor) == .unavailable)
+                transfer.panelLost()
                 panel.dismiss()
+                precondition(transfer.checkCursor())
+                transfer.stop()
                 panel.refreshCursor()
                 precondition(!panel.isVisible && selected === NSCursor.arrow)
-                precondition(!transfer.parkCursor(at: panel.target) && !panel.update(now: ProcessInfo.processInfo.systemUptime, park: transfer.parkCursor))
+                precondition(!transfer.parkCursor(at: panel.target) && panel.update(now: ProcessInfo.processInfo.systemUptime, park: transfer.parkCursor) == .unavailable)
             }
         }
         print("PASS: nonactivating cursor panel owns both park points before parking, restores on teardown")
+
+        let origin = CGPoint(x: frame.minX, y: frame.midY)
+        let initial = CGPoint(x: screen.bounds.minX, y: screen.bounds.midY)
+        var pointer = initial
+        var cursor: NSCursor?
+        let anchor = DesktopCursorAnchor(on: screen, read: { pointer }, warp: { pointer = $0; return true })!
+        let transfer = DesktopHandoff(cursor: anchor)
+        let covered = DesktopCursorPanel(on: screen, visibleFrame: visible, at: origin, selectCursor: { cursor = $0 })!
+        covered.ignoresMouseEvents = true
+        covered.present()
+        precondition(covered.update(now: 0, park: transfer.parkCursor) == .ready)
+        precondition(covered.update(now: 2, park: transfer.parkCursor) == .unavailable)
+        covered.dismiss()
+        precondition(!covered.parked && cursor == nil && pointer == initial)
+        pointer.x += 10
+        precondition(transfer.checkCursor() && pointer == initial)
+        transfer.stop()
+
+        let refused = DesktopCursorPanel(on: screen, visibleFrame: visible, at: origin, selectCursor: { cursor = $0 })!
+        refused.present()
+        let until = ProcessInfo.processInfo.systemUptime + 1.5
+        var outcome = DesktopCursorPanel.Update.ready
+        while outcome == .ready {
+            precondition(ProcessInfo.processInfo.systemUptime < until)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
+            outcome = refused.update(now: ProcessInfo.processInfo.systemUptime, park: { _ in false })
+        }
+        precondition(outcome == .failed && cursor === NSCursor.arrow && !refused.parked)
+        refused.dismiss()
+        print("PASS: a covered panel leaves the position lock intact, an actual parking failure stops control")
 
         let external = CaptureScreen(id: 42, frame: CGRect(x: -1600, y: 500, width: 1600, height: 900),
                                     bounds: CGRect(x: -1600, y: -400, width: 1600, height: 900))
@@ -170,6 +202,19 @@ struct ControlWindowTests {
         menu.performActionForItem(at: menu.indexOfItem(withTitle: "管理已记住的设备…"))
         precondition(a.shown == 2 && a.managing && !a.links[0].control.canEnter())
         a.act(.manage)
+        a.act(.background)
+        precondition(!a.backgroundEnabled)
+        tray.menuNeedsUpdate(menu)
+        let enable = menu.indexOfItem(withTitle: "开启后台与快捷键…")
+        precondition(enable >= 0 && menu.item(at: enable)?.isEnabled == true)
+        menu.performActionForItem(at: enable)
+        precondition(!a.backgroundEnabled && a.promptCount == 1 && a.shown == 3)
+        menu.performActionForItem(at: enable)
+        precondition(a.backgroundEnabled && a.promptCount == 2)
+        menu.performActionForItem(at: enable) // A stale menu cannot turn it off.
+        precondition(a.backgroundEnabled && a.promptCount == 2)
+        tray.menuNeedsUpdate(menu)
+        precondition(menu.indexOfItem(withTitle: "后台与快捷键已开启") != -1)
         menu.performActionForItem(at: menu.indexOfItem(withTitle: "断开所有连接"))
         wait(b.scene == .home)
         precondition(a.paused && a.links.isEmpty)
@@ -197,7 +242,7 @@ struct ControlWindowTests {
         precondition(desk.desktopSide == .left && button("B 在左侧").state == .on)
         precondition(button("B 在右侧").state == .off)
         precondition(desk.promptCount == 1 && !desk.backgroundEnabled)
-        button("后台与快捷键 · 未开启").performClick(nil)
+        button("后台与快捷键 · 待确认").performClick(nil)
         precondition(desk.backgroundEnabled && desk.desktopSide == .left)
         desk.scene = .live
         button("后台与快捷键 · 已开启").performClick(nil)

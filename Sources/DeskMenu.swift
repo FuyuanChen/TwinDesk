@@ -56,6 +56,7 @@ final class DeskMenu: NSObject, NSMenuDelegate {
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let desk else { return }
+        if desk.senderOptions { desk.refreshControls(permissionOnly: true) }
         menu.removeAllItems()
         append("显示 TwinDesk", #selector(show))
         if desk.links.isEmpty {
@@ -68,7 +69,10 @@ final class DeskMenu: NSObject, NSMenuDelegate {
                 append("\(whereAt) · \(link.name)  /  \(link.session.route.link.name)")
             }
             if desk.role == .sender {
-                append(desk.backgroundEnabled ? "后台与快捷键已开启" : "仅前台可用 · 在窗口开启后台与快捷键")
+                if desk.backgroundEnabled { append("后台与快捷键已开启") }
+                else if desk.senderOptions && !desk.managing && !desk.readingHelp {
+                    append("开启后台与快捷键…", #selector(enableBackground))
+                }
             }
             if let warning = desk.links.first(where: { !$0.control.hint.isEmpty })?.control.hint { append(warning) }
             append(hasShortcut ? "断开所有连接     ⌃⌥⌘." : "断开所有连接", #selector(stop))
@@ -138,6 +142,7 @@ final class DeskMenu: NSObject, NSMenuDelegate {
     }
     #endif
     @objc private func show() { desk?.showWindow() }
+    @objc private func enableBackground() { desk?.requestBackgroundFromMenu() }
     @objc private func stop() { desk?.stopAll() }
     @objc private func resume() { desk?.resumeAutomatic() }
     @objc private func quit() { NSApp.terminate(nil) }

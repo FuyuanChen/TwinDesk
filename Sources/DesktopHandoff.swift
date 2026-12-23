@@ -28,12 +28,13 @@ final class DesktopPointerLock {
         self.schedule = schedule
     }
 
-    func acquire() {
+    func acquire(detach: Bool = true) {
         guard !active, !hidden, !detached else { return }
         generation &+= 1
         active = true
         hidden = setHidden(true)
-        detached = associate(false)
+        // The system supports disassociation in a foreground application.
+        detached = detach && associate(false)
     }
 
     private func reconnect() -> Bool {
@@ -150,6 +151,11 @@ final class DesktopCursorAnchor {
         return true
     }
 
+    func panelLost() {
+        parked = false
+        parkingMove = nil
+    }
+
     // A reposition can be included in the next physical mouse delta.
     // Remove at most one matching jump, retaining any coalesced real motion.
     // Never subtract it from ordinary moves or from a later trip back to A.
@@ -161,10 +167,19 @@ final class DesktopCursorAnchor {
         parkingMove = pending.samples > 0 ? pending : nil
         let dx = input.deltaX - pending.delta.x
         let dy = input.deltaY - pending.delta.y
-        guard aligned(event.location), abs(dx) <= 8, abs(dy) <= 8 else { return input }
+        guard aligned(event.location) else { return input }
         let rawX = event.getDoubleValueField(.eventUnacceleratedPointerMovementX)
         let rawY = event.getDoubleValueField(.eventUnacceleratedPointerMovementY)
-        guard abs(rawX) <= 8, abs(rawY) <= 8, let corrected = event.copy() else { return input }
+        // With a fast push into B, a parking jump can exceed the entire
+        // distance to the seam and turn that push into an immediate return.
+        // Accept larger corrections only with independent signed raw motion
+        // that agrees with the remainder and contradicts the reported delta.
+        let small = abs(dx) <= 8 && abs(dy) <= 8 && abs(rawX) <= 8 && abs(rawY) <= 8
+        let reversed = (input.deltaX * rawX < 0 || input.deltaY * rawY < 0)
+            && abs(dx - rawX) <= 1 && abs(dy - rawY) <= 1
+        guard small || reversed, dx.isFinite, dy.isFinite,
+              abs(dx) <= CGFloat(Int32.max), abs(dy) <= CGFloat(Int32.max),
+              let corrected = event.copy() else { return input }
         parkingMove = nil
         corrected.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx.rounded()))
         corrected.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy.rounded()))
@@ -283,6 +298,7 @@ final class DesktopHandoff {
     // after the tap callback, including the final movement in a burst.
     func checkCursor() -> Bool { cursor?.check() == true }
     func parkCursor(at target: CGPoint) -> Bool { cursor?.park(at: target) == true }
+    func panelLost() { cursor?.panelLost() }
 
     func forward(_ input: NSEvent) {
         guard let remote = cursor?.remoteInput(input) else { return }
