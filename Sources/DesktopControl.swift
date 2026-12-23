@@ -7,6 +7,7 @@ final class DesktopControl {
     private let session: Session
     private var capture: DesktopCapture?
     private var output: DesktopOutput?
+    private var receiverCursor: DesktopReceiverCursor?
     private var check: Timer?
     private var backgroundEnabled: Bool
     private var activity: NSObjectProtocol?
@@ -17,6 +18,14 @@ final class DesktopControl {
     // A pending foreground activation also owns the pointer.
     #if LAB_TESTING
     var testEngaged = false
+    var testReceiverCursor: DesktopReceiverCursor? {
+        didSet {
+            guard isLoopbackTest, session.role == .receiver, output != nil else { return }
+            receiverCursor?.restore()
+            receiverCursor = testReceiverCursor
+            if !configuring && !remote { receiverCursor?.connected() }
+        }
+    }
     private(set) var testReceived = [CGEvent]()
     private var isLoopbackTest: Bool { session.route.link.name == "lo0" }
     #endif
@@ -35,8 +44,9 @@ final class DesktopControl {
     var configuring = false {
         didSet {
             if let capture, capture.configuring != configuring { capture.configuring = configuring }
-            if session.role == .receiver, configuring, remote {
-                stopReceiving("本机正在操作菜单或设备管理，已停止接收键鼠。")
+            if session.role == .receiver, configuring {
+                receiverCursor?.restore()
+                if remote { stopReceiving("本机正在操作菜单或设备管理，已停止接收键鼠。") }
             }
         }
     }
@@ -56,6 +66,8 @@ final class DesktopControl {
         // Offscreen pairing tests must not take over real input or install a hot key.
         if isLoopbackTest {
             if session.role == .receiver {
+                receiverCursor = testReceiverCursor
+                if !configuring { receiverCursor?.connected() }
                 output = DesktopOutput { [weak self] event in self?.testReceived.append(event) }
             }
             return
@@ -73,6 +85,10 @@ final class DesktopControl {
             source.start()
         } else {
             output = DesktopOutput()
+            #if !LAB_TESTING
+            receiverCursor = .system
+            if !configuring { receiverCursor?.connected() }
+            #endif
             let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 guard let self else { return }
                 if !CGPreflightPostEventAccess() {
@@ -101,11 +117,16 @@ final class DesktopControl {
     }
     func setSide(_ side: DesktopSide) { capture?.setSide(side) }
     func resignFocus() { capture?.resignFocus() }
-    func displaysChanged() { capture?.displaysChanged() }
+    func displaysChanged() {
+        receiverCursor?.restore()
+        capture?.displaysChanged()
+    }
 
     private func stopReceiving(_ message: String) {
         check?.invalidate()
         check = nil
+        receiverCursor?.restore()
+        receiverCursor = nil
         output?.releaseAll()
         output = nil
         remote = false
@@ -133,10 +154,14 @@ final class DesktopControl {
         case .desktop(let input):
             guard !configuring else { return stopReceiving("设备管理期间已停止接收键鼠。") }
             guard validateReceiver() else { return }
+            guard receiverCursor?.beforeRemote(input) != false else {
+                return stopReceiving("无法恢复接收端指针，已停止接收键鼠。")
+            }
             guard output.apply(input) else { return stopReceiving("无法应用键鼠事件，已结束控制") }
             if !remote { updateStatus(true) }
         case .leave:
             output.releaseAll()
+            if remote && !configuring { receiverCursor?.left() }
             updateStatus(false)
         default: stopReceiving("意外的桌面控制消息")
         }
@@ -152,6 +177,8 @@ final class DesktopControl {
         capture = nil
         check?.invalidate()
         check = nil
+        receiverCursor?.restore()
+        receiverCursor = nil
         output?.releaseAll()
         output = nil
         canEnter = { false }

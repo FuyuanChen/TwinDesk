@@ -19,6 +19,8 @@ private final class PairingDesk: Desk {
 @main
 struct ControlWindowTests {
     static func main() {
+        testReceiverCursor()
+        if CommandLine.arguments.contains("--receiver-cursor-only") { return }
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
         testPlacementButtons()
@@ -61,6 +63,108 @@ struct ControlWindowTests {
         }
         print("PASS: transparent pointer window receives hits at left, right and manual entry, no shade or badge")
         testBackgroundPanel(display, visible: screen.visibleFrame)
+    }
+
+    // In-memory receiver only, including the event sink and hardware counter.
+    // Drive the timer manually so delayed posts and cancellation are deterministic.
+    private static func testReceiverCursor() {
+        func receiver() -> DesktopControl {
+            let session = Session(route: .loopback(47113), role: .receiver, mode: .desktop)
+            return DesktopControl(session: session, side: .left, backgroundEnabled: false)
+        }
+        let b = receiver()
+        let c = receiver()
+        var point = CGPoint(x: 10, y: 15)
+        var activity: UInt32 = 0
+        var calls = [String]()
+        var canHide = true
+        let cursor = DesktopReceiverCursor(sample: {
+            .init(point: point, activity: activity)
+        }, quartz: { [weak b] hidden in
+            calls.append((hidden ? "hide" : "show") + String(b?.testReceived.count ?? 0))
+            return !hidden || canHide
+        }, untilMoved: { calls.append($0 ? "auto" : "cancel") })
+        var cHidden = false
+        let other = DesktopReceiverCursor(sample: {
+            .init(point: .zero, activity: 0)
+        }, quartz: { cHidden = $0; return true }, untilMoved: { _ in preconditionFailure() })
+        b.testReceiverCursor = cursor
+        b.start()
+        c.start()
+        c.testReceiverCursor = other
+        for _ in 0..<20 { cursor.tick(); other.tick() }
+        precondition(calls == ["hide0"] && cHidden)
+        b.receive(.desktop(.move(40, 30)))
+        precondition(calls == ["hide0", "show0"] && cHidden && b.remote)
+        b.receive(.desktop(.button(0, true, 1)))
+        b.receive(.leave)
+        precondition(!b.remote && b.testReceived.last?.type == .leftMouseUp)
+        cursor.tick() // The last remote position is still in flight.
+        precondition(calls.count == 2)
+        point = CGPoint(x: 40, y: 30)
+        cursor.tick()
+        precondition(calls.last == "hide3")
+        activity += 1 // Physical motion can end up at the very same pixel.
+        for _ in 0..<30 { cursor.tick() }
+        precondition(calls == ["hide0", "show0", "hide3", "show3"] && cHidden)
+
+        b.receive(.desktop(.move(41, 30)))
+        b.receive(.leave)
+        activity += 1
+        point.x = 41
+        cursor.tick()
+        precondition(calls.count == 4) // The local user took over before the hide.
+        b.receive(.desktop(.move(73, 30)))
+        b.receive(.leave)
+        for _ in 0..<12 { cursor.tick() }
+        point.x = 73
+        cursor.tick()
+        precondition(calls.count == 4) // Never hide late at a stale destination.
+
+        b.receive(.desktop(.move(75, 30)))
+        b.receive(.leave)
+        b.receive(.desktop(.move(73, 30)))
+        cursor.tick()
+        precondition(calls.count == 4 && b.remote)
+        b.receive(.leave)
+        precondition(calls.last == "hide7")
+        cursor.tick()
+        b.configuring = true
+        precondition(calls.suffix(2) == ["hide7", "show7"] && !b.remote)
+        b.configuring = false
+        canHide = false
+        b.receive(.desktop(.move(73, 30)))
+        b.receive(.leave)
+        cursor.tick()
+        b.stop()
+        b.stop()
+        cursor.tick()
+        precondition(calls.suffix(3) == ["hide8", "auto", "cancel"])
+        c.stop()
+        precondition(!cHidden)
+        let before = calls
+        cursor.connected()
+        activity += 1
+        for _ in 0..<20 { cursor.tick() }
+        precondition(calls == before)
+        let lost = receiver()
+        var showAllowed = false
+        var changes = [Bool]()
+        let guarded = DesktopReceiverCursor(sample: { .init(point: .zero, activity: 0) },
+            quartz: { changes.append($0); return $0 || showAllowed },
+            untilMoved: { _ in preconditionFailure() })
+        lost.testReceiverCursor = guarded
+        lost.start()
+        for _ in 0..<15 { guarded.tick() }
+        lost.receive(.desktop(.move(2, 3)))
+        precondition(!lost.remote && lost.testReceived.isEmpty && changes.first == true)
+        showAllowed = true
+        precondition(guarded.restore() && changes.last == false)
+        let restored = changes
+        lost.stop()
+        guarded.tick()
+        precondition(changes == restored)
+        print("PASS: idle B and C, delayed final move, local takeover, rapid re-entry, menu, fallback and disconnect")
     }
 
     // Use real WindowServer hit-testing, but substitute the cursor image

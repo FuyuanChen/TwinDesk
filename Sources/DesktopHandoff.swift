@@ -37,6 +37,18 @@ final class DesktopPointerLock {
         detached = detach && associate(false)
     }
 
+    // Never start a remote stream with only a cursor image or a warp.
+    // The caller must keep the application active for the whole transfer.
+    func acquireForTransfer(foreground: Bool) -> Bool {
+        guard foreground, !active, !hidden, !detached else { return false }
+        acquire()
+        guard hidden && detached else {
+            _ = release(to: nil)
+            return false
+        }
+        return true
+    }
+
     private func reconnect() -> Bool {
         guard associate(true) else { return false }
         detached = false
@@ -71,6 +83,23 @@ final class DesktopPointerLock {
     }
 }
 
+/// Preserve relative movement while AppKit processes activation. Never queue
+/// key presses or clicks for a machine that hasn't acquired the pointer yet.
+struct DesktopPendingMotion {
+    private(set) var offset = CGPoint.zero
+    let deadline: TimeInterval
+
+    init(now: TimeInterval) { deadline = now + 0.4 }
+
+    mutating func append(_ event: NSEvent) -> Bool {
+        guard event.type == .mouseMoved else { return false }
+        let next = CGPoint(x: offset.x + event.deltaX, y: offset.y + event.deltaY)
+        guard next.x.isFinite, next.y.isFinite else { return false }
+        offset = next
+        return true
+    }
+}
+
 /// One owner for the process's keyboard and pointer, including the interval
 /// between requesting a foreground window and receiving its first event.
 /// Both capture modes acquire and release on the main run loop.
@@ -98,6 +127,7 @@ final class DesktopCursorAnchor {
     private let warp: (CGPoint) -> Bool
     private var missedChecks = 0
     private var parked = false
+    private var detached = false
     private var needsFinalPin = false
     private var parkingMove: (delta: CGPoint, expires: TimeInterval, samples: Int)?
 
@@ -156,6 +186,11 @@ final class DesktopCursorAnchor {
         parkingMove = nil
     }
 
+    func didDetach() {
+        detached = true
+        needsFinalPin = false
+    }
+
     // A reposition can be included in the next physical mouse delta.
     // Remove at most one matching jump, retaining any coalesced real motion.
     // Never subtract it from ordinary moves or from a later trip back to A.
@@ -200,7 +235,10 @@ final class DesktopCursorAnchor {
             guard location.x.isFinite, location.y.isFinite else { return false }
             if !aligned(location) { return warp(point) }
         }
-        guard moved else { return true }
+        // While detached, physical movement is already relative. A warp on
+        // every timer tick can appear in the next hardware delta. Still
+        // correct actual drift here and verify the anchor on the timer.
+        guard moved && !detached else { return true }
         // With a blank cursor over our panel, coalesce same-position pins
         // on the control timer. Still correct any reported drift immediately.
         needsFinalPin = true
@@ -239,7 +277,7 @@ final class DesktopHandoff {
             case .capsLock: return "检查大小写"
             case .timeout: return "响应超时"
             case .disabled: return "系统暂停"
-            case .foreground: return "后台未开"
+            case .foreground: return "未能接管"
             }
         }
         var message: String {
@@ -252,7 +290,7 @@ final class DesktopHandoff {
             case .capsLock: return "未能确认 A 的大小写锁定已恢复，请在 A 检查 Caps Lock。"
             case .timeout: return "A 的键鼠响应超时，已交还本机。请将指针向内移动一小段再试。"
             case .disabled: return "系统已暂停键鼠转发，控制权在 A。请确认系统状态后重新移向边缘。"
-            case .foreground: return "未能激活控制窗口。请让 TwinDesk 保持在前台后重试，或开启「后台与快捷键」。"
+            case .foreground: return "A 尚未完成光标交接。请从屏幕内侧重新移向边缘，或在 TwinDesk 窗口中手动切换。"
             }
         }
     }
@@ -291,6 +329,7 @@ final class DesktopHandoff {
     private var cursor: DesktopCursorAnchor?
     var deliver: (NSEvent) -> Void = { _ in }
     var finish: (Route) -> Void = { _ in }
+    var waitingForActivation: () -> Bool = { false }
 
     init(cursor: DesktopCursorAnchor) { self.cursor = cursor }
 
@@ -299,6 +338,7 @@ final class DesktopHandoff {
     func checkCursor() -> Bool { cursor?.check() == true }
     func parkCursor(at target: CGPoint) -> Bool { cursor?.park(at: target) == true }
     func panelLost() { cursor?.panelLost() }
+    func didDetach() { cursor?.didDetach() }
 
     func forward(_ input: NSEvent) {
         guard let remote = cursor?.remoteInput(input) else { return }
@@ -370,6 +410,12 @@ final class DesktopHandoff {
         let route = Self.route(type, code: code, flags: event.flags, secure: secure)
         switch route {
         case .forward:
+            // Until A owns the cursor, it is still the visible destination.
+            // A click or key must not disappear into a pending activation.
+            if type != .mouseMoved && waitingForActivation() {
+                finish(.unavailable(.foreground))
+                return Unmanaged.passUnretained(event)
+            }
             guard let input = NSEvent(cgEvent: event) else { finish(.unavailable(.filter)); return nil }
             forward(input)
             return nil

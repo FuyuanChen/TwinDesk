@@ -675,6 +675,9 @@ class Desk: NSView {
         DispatchQueue.main.async { [weak self, weak control] in
             guard let self, let control, self.links.contains(where: { $0.control === control }), self.shouldHideAfterPairing,
                   self.tray?.available == true, self.window != nil, self.setup == nil, !self.confirmPlacement, !self.managing, !self.readingHelp else { return }
+            // A takes temporary activation during a crossing. Do not let
+            // unhide restore the connection window over the user's work.
+            if self.role == .sender { self.window?.orderOut(nil) }
             NSApp.hide(nil)
         }
     }

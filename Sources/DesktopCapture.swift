@@ -65,6 +65,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private var screens: [CaptureScreen] = []
     private var window: ControlWindow?
     private var handoff: DesktopHandoff?
+    private var pendingMotion: DesktopPendingMotion?
+    private var previousApp: NSRunningApplication?
     private var entryScreen: CaptureScreen?
     private var nextPermissionCheck: TimeInterval = 0
     private var backgroundEnabled: Bool
@@ -100,13 +102,20 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     func resignFocus() {
-        guard !backgroundEnabled else { return }
+        // A foreground disassociation stops being reliable on deactivation.
+        // Never reactivate the previous app over a user's new focus choice.
+        if backgroundEnabled {
+            previousApp = nil
+            if handoff != nil { leave() }
+            return
+        }
         leave()
         watcher?.stop()
         watcher = nil
     }
 
     @objc private func didActivate(_ note: Notification) {
+        if let handoff, pendingMotion != nil { completeActivation(handoff) }
         if !backgroundEnabled && watcher == nil { watchEdge() }
     }
 
@@ -177,6 +186,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if IsSecureEventInputEnabled() { return interrupted(.secureInput) }
         if let handoff {
             guard handoff.active else { return interrupted(DesktopHandoff.blocker ?? .disabled) }
+            if pendingMotion != nil { return completeActivation(handoff) }
+            guard NSApp.isActive && !NSApp.isHidden else { return leave() }
             if now >= nextPermissionCheck || capsLock.pending {
                 nextPermissionCheck = now + 0.125
                 if let reason = DesktopHandoff.blocker { return interrupted(reason) }
@@ -260,8 +271,20 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
               let cursor = DesktopCursorAnchor(on: screen)
         else { return interrupted(.cursor) }
         let transfer = DesktopHandoff(cursor: cursor)
+        transfer.waitingForActivation = { [weak self] in
+            self?.pendingMotion != nil && (!NSApp.isActive || NSApp.isHidden)
+        }
         transfer.deliver = { [weak self, weak transfer] event in
-            guard let self, let transfer, self.handoff === transfer, self.stream != nil else { return }
+            guard let self, let transfer, self.handoff === transfer else { return }
+            if self.pendingMotion != nil {
+                if NSApp.isActive && !NSApp.isHidden { self.completeActivation(transfer) }
+                guard self.handoff === transfer else { return }
+                if self.pendingMotion != nil {
+                    if self.pendingMotion?.append(event) != true { self.interrupted(.foreground) }
+                    return
+                }
+            }
+            guard self.stream != nil, NSApp.isActive, !NSApp.isHidden else { return self.leave() }
             self.forward(event)
         }
         transfer.finish = { [weak self, weak transfer] reason in
@@ -278,19 +301,48 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             return
         }
         handoff = transfer
-        nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.125
-        // Install the filter first. The timer moves the pointer off the edge
-        // only after WindowServer confirms the nonactivating panel owns it.
+        pendingMotion = DesktopPendingMotion(now: ProcessInfo.processInfo.systemUptime)
+        // AppKit must own activation before we can hide and disconnect
+        // the system cursor. Never bring the ordinary setup window forward.
+        if !NSApp.isActive || NSApp.isHidden {
+            let front = NSWorkspace.shared.frontmostApplication
+            if front != .current { previousApp = front }
+            for setupWindow in NSApp.windows where setupWindow.contentView is Desk && !setupWindow.isMiniaturized {
+                setupWindow.orderOut(nil)
+            }
+            if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        }
+        guard handoff === transfer, running else { return }
         self.panel = panel
         panel.present()
         // AppKit may process a disconnect or focus change while ordering
         // a window. Do not acquire the mouse after the owner has gone.
         guard handoff === transfer, self.panel === panel, running else { return }
-        pointer = DesktopPointerLock.shared
-        pointer?.acquire(detach: NSApp.isActive && !NSApp.isHidden)
-        guard transfer.checkCursor() else { return interrupted(.cursor) }
         startControlTimer()
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        completeActivation(transfer)
+    }
+
+    private func completeActivation(_ transfer: DesktopHandoff) {
+        guard handoff === transfer, let pendingMotion, panel != nil, running else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now < pendingMotion.deadline else { return interrupted(.foreground) }
+        guard NSApp.isActive && !NSApp.isHidden else { return }
+        if let reason = DesktopHandoff.blocker { return interrupted(reason) }
+        guard transfer.active else { return interrupted(.disabled) }
+        let lock = DesktopPointerLock.shared
+        guard lock.acquireForTransfer(foreground: NSApp.isActive && !NSApp.isHidden) else {
+            return interrupted(lock.recover() ? .cursor : .restore)
+        }
+        pointer = lock
+        transfer.didDetach()
+        guard transfer.checkCursor() else { return interrupted(.cursor) }
+        self.pendingMotion = nil
+        nextPermissionCheck = now + 0.125
         beginStream()
+        if handoff === transfer, pendingMotion.offset != .zero {
+            emit(stream?.move(dx: pendingMotion.offset.x, dy: pendingMotion.offset.y, now: now) ?? [])
+        }
     }
 
     private func interrupted(_ reason: DesktopHandoff.Failure) {
@@ -310,11 +362,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         guard overlay.receivesMouse(at: point) else { return }
         // Keep the cursor where the overlay received it. A warp to the
         // centre can contaminate the next relative mouse delta on macOS.
-        pointer = DesktopPointerLock.shared
-        pointer?.acquire()
-        guard pointer?.hidden == true, pointer?.detached == true else {
-            return session.stop("无法接管本机指针，已结束控制")
-        }
+        let lock = DesktopPointerLock.shared
+        guard lock.acquireForTransfer(foreground: NSApp.isActive && !NSApp.isHidden && overlay.isKeyWindow)
+        else { return interrupted(lock.recover() ? .cursor : .restore) }
+        pointer = lock
         guard overlay.receivesMouse(at: NSEvent.mouseLocation) else { return leave() }
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
             .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
@@ -363,6 +414,9 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
 
     private func leave(notify: Bool = true, reposition: Bool = true, failure: DesktopHandoff.Failure? = nil) {
         guard let screen = entryScreen else { return }
+        let prior = previousApp
+        previousApp = nil
+        pendingMotion = nil
         entryScreen = nil
         let wasControlling = stream != nil
         if wasControlling {
@@ -385,18 +439,28 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let destination = reposition && CGDisplayIsActive(screen.id) != 0 &&
             CGDisplayBounds(screen.id) == screen.bounds ? stream?.returnPoint(on: screen) : nil
         stream = nil
+        if wasControlling && notify {
+            // Ask B to hide as soon as the edge has been reached. Queue
+            // the two ordered frames without waiting for a network reply.
+            if let edgeFrame { session.send(edgeFrame) }
+            session.send(.leave)
+        }
         panel?.dismiss()
         panel = nil
         let restored = pointer?.release(to: destination) ?? true
         pointer = nil
         overlay?.orderOut(nil)
         lease.release()
-        if wasControlling && notify {
-            // Return A's pointer before sending the last position on B.
-            if let edgeFrame { session.send(edgeFrame) }
-            session.send(.leave)
-            changed(false)
+        if let prior, !prior.isTerminated, !prior.isHidden, !configuring,
+           NSApp.isActive, NSWorkspace.shared.frontmostApplication == .current {
+            if #available(macOS 14, *) {
+                NSApp.yieldActivation(to: prior)
+                prior.activate(from: .current, options: [])
+            } else {
+                prior.activate(options: [])
+            }
         }
+        if wasControlling && notify { changed(false) }
         if !restored { activationFailed(.restore) }
         else if let failure { activationFailed(failure) }
         else if wasControlling && notify && capsLock.failed { activationFailed(.capsLock) }

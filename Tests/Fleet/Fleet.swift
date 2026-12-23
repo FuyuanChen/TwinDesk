@@ -212,6 +212,24 @@ struct Fleet {
 
         let count = ["quick": 20, "standard": 200, "endurance": 1000][CommandLine.arguments.last!] ?? 20
         let sinks = [b.desktop!, c.desktop!]
+        #if !LEGACY_FLEET
+        // Exercise cursor ownership through both real loopback sessions.
+        // Only the system hide/show calls and the screen samples are fakes.
+        var visible = [true, true, true]  // A, B, C
+        let lock = DesktopPointerLock(setHidden: { visible[0] = !$0; return true },
+            associate: { _ in true }, warp: { _ in true },
+            schedule: { _, _ in fatalError("unexpected sender restore retry") })
+        for (index, receiver) in sinks.enumerated() {
+            let cursor = DesktopReceiverCursor(sample: { [weak receiver] in
+                let point = receiver?.testReceived.last(where: { $0.type == .mouseMoved })?.location ?? .zero
+                return .init(point: point, activity: 0)
+            }, quartz: { visible[index + 1] = !$0; return true },
+               untilMoved: { _ in fatalError("unexpected fallback") })
+            receiver.testReceiverCursor = cursor
+            for _ in 0..<20 { cursor.tick() }
+        }
+        verify(visible == [true, false, false])
+        #endif
         for i in 0..<count {
             let index = i % 2
             let selected = a.links[index], other = a.links[1 - index]
@@ -222,8 +240,21 @@ struct Fleet {
             let frames: [Frame] = [.desktop(.move(UInt16(i % 900), 30)), .desktop(.modifiers(8)),
                                     .desktop(.key(8, true, false, 8)), .desktop(.key(8, false, false, 8)),
                                     .desktop(.modifiers(0)), .leave]
+            #if LEGACY_FLEET
             for frame in frames { selected.session.send(frame) }
+            #else
+            verify(lock.acquireForTransfer(foreground: true))
+            selected.session.send(frames[0])
+            wait(current.remote)
+            verify(visible == [false, index == 0, index == 1])
+            for frame in frames.dropFirst() { selected.session.send(frame) }
+            verify(lock.release(to: .zero))
+            #endif
             wait(current.testReceived.count >= previous + 5 && !current.remote)
+            #if !LEGACY_FLEET
+            current.testReceiverCursor?.tick()
+            verify(visible == [true, false, false])
+            #endif
             verify(current.testReceived.count == previous + 5)
             verify(current.testReceived[previous].location.x == CGFloat(i % 900))
             verify(current.testReceived[previous + 2].flags.contains(.maskCommand))
@@ -235,6 +266,10 @@ struct Fleet {
         print("METRIC fleet_switches \(count) switches")
         a.end()
         wait(b.scene == .home && c.scene == .home)
+        #if !LEGACY_FLEET
+        verify(visible == [true, true, true])
+        print("PASS: only the destination has a visible pointer after each A/B/C handoff, disconnect shows all three")
+        #endif
         verify(a.paused)
         a = machines[0].launch()
         b = machines[1].launch()

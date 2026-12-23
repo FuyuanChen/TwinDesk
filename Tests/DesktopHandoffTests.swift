@@ -82,6 +82,126 @@ struct DesktopHandoffTests {
         print("PASS: balanced pointer lock, bounded independent recovery, no repeated warp or stale retries")
     }
 
+    static func testTransferReadiness() {
+        for (foreground, canHide, canDetach) in [(false, true, true), (true, false, true),
+                                                  (true, true, false), (true, false, false)] {
+            var hidden = false, detached = false
+            let lock = DesktopPointerLock(setHidden: { value in
+                precondition(foreground)
+                hidden = value && canHide
+                return hidden == value
+            }, associate: { connected in
+                precondition(foreground)
+                detached = !connected && canDetach
+                return detached != connected
+            }, warp: { _ in fatalError("no return warp before handoff") },
+               schedule: { _, _ in fatalError("unexpected retry") })
+            precondition(!lock.acquireForTransfer(foreground: foreground))
+            precondition(!hidden && !detached && !lock.hidden && !lock.detached)
+        }
+
+        let source = CGEventSource(stateID: .privateState)!
+        func mouse(_ type: CGEventType, _ x: Int64, _ y: Int64) -> NSEvent {
+            let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: .zero,
+                            mouseButton: .left)!
+            e.setIntegerValueField(.mouseEventDeltaX, value: x)
+            e.setIntegerValueField(.mouseEventDeltaY, value: y)
+            return NSEvent(cgEvent: e)!
+        }
+        var pending = DesktopPendingMotion(now: 5)
+        precondition(pending.offset == .zero && pending.deadline > 5)
+        precondition(pending.append(mouse(.mouseMoved, -14, 8)))
+        precondition(pending.append(mouse(.mouseMoved, 3, -16)))
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                   windowNumber: 0, context: nil, characters: "a",
+                                   charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)!
+        for e in [mouse(.leftMouseDown, 0, 0), mouse(.leftMouseDragged, 9, 5), key] {
+            precondition(!pending.append(e) && pending.offset == CGPoint(x: -11, y: -8))
+        }
+        print("PASS: require foreground, hide and detach together; pending activation keeps only relative motion")
+    }
+
+    static func testVisibleCursorIsolation() {
+        let size = CGSize(width: 1440, height: 901)
+        let box = CGRect(origin: .zero, size: size)
+        let screen = CaptureScreen(id: 77, frame: box, bounds: box)
+        let source = CGEventSource(stateID: .privateState)!
+        for side: DesktopSide in [.left, .right] {
+            let sign: Int64 = side == .left ? 1 : -1
+            let entry = CGPoint(x: side == .left ? 0 : 1439, y: 450)
+            let target = CGPoint(x: side == .left ? 48 : 1392, y: 450)
+            // The visible sprite can move even when Quartz reports a fixed
+            // position and another app has replaced the blank cursor.
+            var reported = entry, arrow = entry
+            var detached = false, hidden = false
+            let lock = DesktopPointerLock(setHidden: { hidden = $0; return true },
+                associate: { detached = !$0; return true },
+                warp: { arrow = $0; return true },
+                schedule: { _, _ in fatalError("unexpected retry") })
+            let anchor = DesktopCursorAnchor(on: screen, read: { reported }, warp: { point in
+                precondition(reported != point, "redundant warp during detached motion")
+                reported = point
+                arrow = point
+                return true
+            })!
+            let transfer = DesktopHandoff(cursor: anchor)
+            precondition(lock.acquireForTransfer(foreground: true) && hidden && detached)
+            transfer.didDetach()
+            var now: TimeInterval = 0
+            var stream = DesktopStream(size: size, verticalFraction: 0.5, now: now, side: side)
+            var remote = [CGPoint]()
+            let sink = DesktopOutput { remote.append($0.location) }
+            func send(_ frames: [Frame]) {
+                for frame in frames {
+                    if case .desktop(let input) = frame { precondition(sink.apply(input)) }
+                }
+            }
+            send(stream.begin([]))
+            transfer.finish = { _ in fatalError("unexpected cursor error") }
+            transfer.deliver = { [weak transfer] input in
+                let frames = stream.handle(input, now: now)
+                send(frames)
+                if frames.contains(.leave) {
+                    transfer?.stop()
+                    precondition(lock.release(to: stream.returnPoint(on: screen)))
+                }
+            }
+            precondition(transfer.parkCursor(at: target))
+            func travel(dx: Int64 = 0, dy: Int64 = 0) {
+                let e = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
+                                mouseCursorPosition: reported, mouseButton: .left)!
+                e.setIntegerValueField(.mouseEventDeltaX, value: dx)
+                e.setIntegerValueField(.mouseEventDeltaY, value: dy)
+                e.flags = []
+                if !detached { arrow.x += CGFloat(dx); arrow.y += CGFloat(dy) }
+                transfer.forward(NSEvent(cgEvent: e)!)
+            }
+            // 6000 units/s gives a 125 Hz mouse, 120 Hz timer, and 120 Hz
+            // display sampling half a frame away from the timer.
+            for t in 1...9600 {
+                now = Double(t) / 6000
+                if t % 48 == 0 {
+                    travel(dy: t <= 4800 ? 2 : -2)
+                    precondition(arrow == target && reported == target)
+                }
+                if t % 50 == 25 { precondition(arrow == target) }
+                if t % 50 == 0 {
+                    precondition(transfer.checkCursor())
+                    send(stream.flush(now: now))
+                }
+            }
+            precondition(remote.count == 201 && remote[100].y == 650 && remote[200].y == 450)
+            now += 0.008
+            travel(dx: 18 * sign)
+            precondition(arrow == target && remote.last?.x == (side == .left ? 1437 : 2))
+            now += 0.008
+            travel(dx: 10 * sign)
+            precondition(stream.closed && !detached && !hidden)
+            precondition(arrow == CGPoint(x: entry.x + CGFloat(8 * sign), y: entry.y))
+        }
+        print("PASS: independent A sprite stays fixed for all 192 frames per side while B moves 200 points, then 2 + 8 return")
+    }
+
     static func testCursorAnchor() {
         let source = CGEventSource(stateID: .privateState)
         let screen = CaptureScreen(id: 23, frame: CGRect(x: -1600, y: 400, width: 1600, height: 1000),
@@ -473,6 +593,8 @@ struct DesktopHandoffTests {
 
     static func main() {
         testPointerLock()
+        testTransferReadiness()
+        testVisibleCursorIsolation()
         testCapsLock()
         testCursorAnchor()
         testReturnMotion()
