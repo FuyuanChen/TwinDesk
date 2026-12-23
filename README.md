@@ -1,6 +1,6 @@
 # TwinDesk 1.0.0 · 一套键鼠切换两台或三台 Mac
 
-[本地安装包](dist/TwinDesk.zip) · [单机自动测试](Docs/TestLab.md) · [商业发行预审](Docs/Distribution.md)
+[本地安装包](dist/TwinDesk.zip) · [验收记录](Docs/Validation-1.0.md) · [单机自动测试](Docs/TestLab.md) · [商业发行预审](Docs/Distribution.md)
 
 把键盘和鼠标接到 Mac A。指针越过本机最外侧的屏幕边缘，就可以在另一台 Mac 上工作。键盘跟着指针走。每台 Mac 继续使用自己的显示器和应用。TwinDesk 只传键鼠事件，不同步剪贴板、文件或屏幕画面。
 
