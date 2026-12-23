@@ -29,13 +29,13 @@ struct CaptureScreen: Equatable {
         min(1, max(0, (frame.maxY - p.y) / max(1, frame.height - 1)))
     }
 
-    func returnPoint(fraction: CGFloat, side: DesktopSide, overflow: CGFloat? = nil) -> CGPoint {
-        // Continue a sweep onto A. Leave enough room for a fresh approach,
-        // but stay below the distance that would re-arm the edge immediately.
-        let defaultInset: CGFloat = side == .left ? 14 : 13
-        let inset = min(overflow.map { min(30, max(6, $0)) } ?? defaultInset, (bounds.width - 1) / 2)
+    func returnPoint(fraction: CGFloat, side: DesktopSide, overflow: CGFloat? = nil, remainingY: CGFloat = 0) -> CGPoint {
+        // A pointer crossing owns exactly the motion left over from B.
+        // Only non-pointer exits (Esc, disconnect) use a fixed safe inset.
+        let inset = min(bounds.width - 1, max(0, overflow ?? (side == .left ? 14 : 13)))
+        let y = min(bounds.height - 1, max(0, fraction * (bounds.height - 1) + remainingY))
         return CGPoint(x: side == .left ? bounds.minX + inset : bounds.maxX - 1 - inset,
-                       y: bounds.minY + min(1, max(0, fraction)) * (bounds.height - 1))
+                       y: bounds.minY + y)
     }
 }
 
@@ -70,18 +70,16 @@ struct DesktopEdge {
         let start = earlier
         earlier = prior
         previous = (screen.id, distance, now)
-        // Returning places the local cursor a few points inside the edge.
-        // Resist the immediate rebound, then accept short deliberate retries.
-        // An application switch may delay the timer. The previous point
-        // may be the last inner sample before the cursor reaches the edge.
-        let wasInside = prior.map { $0.display == screen.id && $0.distance >= 6 } ?? false
-        // A real inward movement after the return warp distinguishes an
-        // immediate retry from the tail of the movement that just left B.
-        let deliberateRetry = prior.map {
-            $0.display == screen.id && $0.distance >= 6 && distance - $0.distance >= 6
-        } ?? false
-        if distance >= 32 || deliberateRetry ||
-            (now >= shortApproachAfter && (distance >= 6 || wasInside)) { armed = true }
+        // Separate the landing from re-entry. Even a large return warp
+        // must not arm this edge by itself during the rebound interval.
+        let sameDisplay = prior?.display == screen.id
+        let wasInside = sameDisplay && (prior?.distance ?? 0) >= 6
+        let deliberateRetry = sameDisplay && distance - (prior?.distance ?? 0) >= 6
+        let shortRetry = shortApproachAfter.isFinite && sameDisplay &&
+            (prior?.distance ?? 0) > 0.5 && distance <= 0.5
+        if deliberateRetry || (now >= shortApproachAfter && (distance >= 6 || wasInside || shortRetry)) {
+            armed = true
+        }
         // A seam between local displays must never activate the receiver.
         guard armed, screen.isOuterEdge(p, side: side, in: screens) else {
             dwell = nil
@@ -137,8 +135,7 @@ struct DesktopStream {
     private var movedIntoB = false
     private var approach: (start: CGFloat, time: TimeInterval)?
     private(set) var returnOverflow: CGFloat?
-    private var returnOvershoot: CGFloat = 0
-    private var lastReturnPush: TimeInterval = -.infinity
+    private var remainingY: CGFloat = 0
     private var buttons = Set<UInt8>()
     private var click: (id: UInt8, x: CGFloat, y: CGFloat, time: TimeInterval, count: UInt8)?
     private var keyDownModifiers = [UInt16: UInt8]()
@@ -162,6 +159,13 @@ struct DesktopStream {
         y = (size.height - 1) * min(1, max(0, verticalFraction))
     }
     var verticalFraction: CGFloat { y / (size.height - 1) }
+    func returnPoint(on screen: CaptureScreen) -> CGPoint {
+        screen.returnPoint(fraction: verticalFraction, side: side, overflow: returnOverflow, remainingY: remainingY)
+    }
+
+    // A coalesced final movement still has to reach the seam on B.
+    var edgeFrame: Frame? { returnOverflow != nil && position != last ? position : nil }
+
     private var position: Frame {
         .desktop(.move(UInt16(max(x, 0).rounded()), UInt16(y.rounded())))
     }
@@ -194,38 +198,29 @@ struct DesktopStream {
         let beyondReturnEdge = towardA - distance
         if initial && buttons.isEmpty && beyondReturnEdge > 12 { return [] }
         x = min(size.width - 1, max(0, nextX))
-        y = min(size.height - 1, max(0, y + dy))
         if (side == .left ? size.width - 1 - x : x) >= 28 { movedIntoB = true }
-        let canReturn = !initial && buttons.isEmpty && (movedIntoB || now - entryTime >= 0.060)
-        // A continuous sweep should cross on the same sample that reaches
-        // the edge. An isolated nudge while aiming at a scrollbar should not.
+        let canReturn = buttons.isEmpty && (movedIntoB || now - entryTime >= 0.060)
+        // Only an exact touch is ambiguous. Once motion actually crosses
+        // the seam it belongs to A, even after a pause, click or reversal.
+        var reached = beyondReturnEdge > 0
         if towardA > 0 && buttons.isEmpty && distance > 0 {
             let prior = approach.flatMap { now >= $0.time && now - $0.time <= 0.050 ? $0.start : nil }
             approach = (prior ?? distance, now)
-            if canReturn && beyondReturnEdge >= 0 && (distance >= 24 || (prior ?? 0) >= 6) {
-                returnOverflow = beyondReturnEdge
-                closed = true
-                return [.leave]
-            }
+            if beyondReturnEdge == 0 && (distance >= 24 || (prior ?? 0) >= 6) { reached = true }
         } else if towardA < 0 || !buttons.isEmpty || distance <= 0 {
-            // A diagonal sweep can contain vertical-only samples. They
-            // neither cancel the approach nor extend its 50 ms lifetime.
             approach = nil
         }
-        // Keep the deliberate push fallback for an ambiguous start right
-        // at the edge, including after a drag or initial bounce protection.
-        if beyondReturnEdge > 0 && canReturn {
-            if now - lastReturnPush > 0.20 || now < lastReturnPush { returnOvershoot = 0 }
-            lastReturnPush = now
-            returnOvershoot += beyondReturnEdge
-        } else if dx != 0 || !buttons.isEmpty {
-            returnOvershoot = 0
-        }
-        if returnOvershoot >= 12 {
+        if canReturn && reached && towardA > 0 {
+            // Split diagonal events at the seam. Scale the crossing height
+            // between displays only once, then apply A's share in A points.
+            let consumedY = dy * (distance / towardA)
+            y = min(size.height - 1, max(0, y + consumedY))
+            remainingY = dy - consumedY
             returnOverflow = beyondReturnEdge
             closed = true
             return [.leave]
         }
+        y = min(size.height - 1, max(0, y + dy))
         pending = position
         return now >= lastSent + Self.moveInterval ? flush(now: now) : []
     }
@@ -260,7 +255,6 @@ struct DesktopStream {
             // Mouse events can be the first indication of a missed modifier
             // transition. Flush older moves before changing their flags.
             syncModifiers(flags, into: &frames)
-            returnOvershoot = 0
             approach = nil
             // A's pointer is stationary. Compare B's coordinates so a quick
             // click in a different target does not become a double click.

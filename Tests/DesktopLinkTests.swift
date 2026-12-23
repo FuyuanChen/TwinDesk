@@ -13,10 +13,12 @@ struct DesktopLinkTests {
         var frames = stream.begin([])
         frames += stream.move(dx: -720 * direction, dy: 280, now: 1)
         frames += stream.move(dx: 100 * direction, dy: 75, now: 1.2)
-        frames += stream.move(dx: -132 * direction, dy: 0, now: 1.3)
+        let exit = stream.move(dx: -132 * direction, dy: 0, now: 1.3)
+        if let edge = stream.edgeFrame { frames.append(edge) }
+        frames += exit
         let expected: [Frame] = side == .right
-            ? [.desktop(.move(20, 0)), .desktop(.move(120, 75)), .leave]
-            : [.desktop(.move(1419, 0)), .desktop(.move(1319, 75)), .leave]
+            ? [.desktop(.move(20, 0)), .desktop(.move(120, 75)), .desktop(.move(0, 75)), .leave]
+            : [.desktop(.move(1419, 0)), .desktop(.move(1319, 75)), .desktop(.move(1439, 75)), .leave]
         precondition(frames == expected)
         return frames
     }

@@ -15,9 +15,10 @@ struct DesktopInputTests {
         motion()
         highRateMotion(.right)
         highRateMotion(.left)
-        staleReturnPressure()
         immediateReturn(.right)
         immediateReturn(.left)
+        returnDisplacement(.right)
+        returnDisplacement(.left)
         keyboard()
         pointerModifiers()
         print("PASS: desktop protocol, edge switching, input ordering, shortcuts and return")
@@ -115,6 +116,23 @@ struct DesktopInputTests {
         edge = DesktopEdge(side: side, returnedAt: 20)
         precondition(!hit(restored.x, 20.001) && !hit(restored.x + inward, 20.04))
         precondition(!hit(border, 20.04 + tick) && !hit(border, 20.3))
+
+        // The return warp alone must never arm a rebound, regardless of how
+        // much of the motion crossed the seam. A fresh inward stroke can.
+        for overflow: CGFloat in [0, 0.25, 1, 2, 8, 32, 600] {
+            let landed = screen.returnPoint(fraction: 0.5, side: side, overflow: overflow)
+            edge = DesktopEdge(side: side, returnedAt: 21)
+            precondition(!hit(landed.x, 21.001) && !hit(border, 21.01) && !hit(border, 21.3))
+            edge = DesktopEdge(side: side, returnedAt: 22)
+            precondition(!hit(landed.x, 22.001) && !hit(landed.x + 8 * inward, 22.04))
+            precondition(hit(border, 22.04 + tick))
+        }
+        // A one-point landing can retry after cooldown without first
+        // traveling six more points into A. Waiting on the seam cannot.
+        edge = DesktopEdge(side: side, returnedAt: 23)
+        precondition(!hit(border + inward, 23.001) && !hit(border, 23.2) && hit(border, 23.22))
+        edge = DesktopEdge(side: side, returnedAt: 24)
+        precondition(!hit(border, 24.001) && !hit(border, 24.2) && !hit(border, 24.5))
     }
 
     static func backgroundReentry() {
@@ -186,21 +204,21 @@ struct DesktopInputTests {
     static func entryAndReturn() {
         var s = DesktopStream(size: size, verticalFraction: 0.5, now: 10)
         precondition(s.begin([]) == [.desktop(.move(20, 450))])
-        // Even if the user waits before moving, the first event cannot
-        // bounce straight back to A or move the pointer vertically by half a screen.
+        // Even after a wait, a huge stale first event cannot bounce back
+        // to A or move the pointer vertically by half a screen.
         precondition(s.move(dx: 0, dy: 0, now: 10.02).isEmpty)
         precondition(s.move(dx: -719, dy: 360, now: 12).isEmpty && !s.closed)
         precondition(s.move(dx: 12, dy: 2, now: 12.1) == [.desktop(.move(32, 452))])
         precondition(s.move(dx: -60, dy: 0, now: 12.2) == [.leave])
+        precondition(s.returnOverflow == 28 && s.edgeFrame == .desktop(.move(0, 452)))
         s = DesktopStream(size: size, verticalFraction: 0.5, now: 20)
         _ = s.begin([])
         precondition(s.move(dx: -5, dy: 0, now: 20.01) == [.desktop(.move(15, 450))])
         precondition(s.move(dx: -800, dy: 0, now: 20.03) == [.desktop(.move(0, 450))])
-        precondition(s.move(dx: -11, dy: 0, now: 20.3).isEmpty && !s.closed)
-        precondition(s.move(dx: 1, dy: 0, now: 20.4) == [.desktop(.move(1, 450))])
-        precondition(s.move(dx: -10, dy: 0, now: 20.5) == [.desktop(.move(0, 450))])
-        precondition(s.move(dx: -3, dy: 0, now: 20.6) == [.leave])
-        print("PASS: delayed first motion, initial jitter, sustained left return and immediate reversal")
+        precondition(!s.closed && s.returnOverflow == nil)
+        precondition(s.move(dx: -11, dy: 0, now: 20.3) == [.leave])
+        precondition(s.returnOverflow == 11 && s.edgeFrame == nil)
+        print("PASS: delayed first motion, initial jitter and full return after entry protection")
     }
 
     static func leftEntryAndReturn() {
@@ -211,18 +229,17 @@ struct DesktopInputTests {
         // The far side of B must only clamp the cursor. Only the side facing A exits.
         precondition(s.move(dx: -1800, dy: 0, now: 12.2) == [.desktop(.move(0, 452))])
         precondition(s.move(dx: 1500, dy: 0, now: 12.3) == [.leave])
+        precondition(s.returnOverflow == 61 && s.edgeFrame == .desktop(.move(1439, 452)))
         s = DesktopStream(size: size, verticalFraction: 0.5, now: 20, side: .left)
         _ = s.begin([])
         precondition(s.move(dx: 5, dy: 0, now: 20.01) == [.desktop(.move(1424, 450))])
         precondition(s.move(dx: 800, dy: 0, now: 20.03) == [.desktop(.move(1439, 450))])
-        precondition(s.move(dx: 11, dy: 0, now: 20.3).isEmpty && !s.closed)
-        precondition(s.move(dx: -1, dy: 0, now: 20.4) == [.desktop(.move(1438, 450))])
-        precondition(s.move(dx: 10, dy: 0, now: 20.5) == [.desktop(.move(1439, 450))])
+        precondition(!s.closed && s.returnOverflow == nil)
         _ = s.handle(mouse(.leftMouseDown), now: 20.6)
         precondition(s.move(dx: 100, dy: 0, now: 20.7).isEmpty && !s.closed)
         _ = s.handle(mouse(.leftMouseUp), now: 20.8)
-        precondition(s.move(dx: 11, dy: 0, now: 20.9).isEmpty && !s.closed)
-        precondition(s.move(dx: 1, dy: 0, now: 21) == [.leave])
+        precondition(s.move(dx: 11, dy: 0, now: 20.9) == [.leave])
+        precondition(s.returnOverflow == 11 && s.edgeFrame == nil)
         print("PASS: B on the left, unmodified deltas, right return, drag and entry protection")
     }
 
@@ -243,8 +260,8 @@ struct DesktopInputTests {
         _ = s.handle(mouse(.leftMouseUp), now: 1.04)
         precondition(s.handle(mouse(.leftMouseDown), now: 1.05) == [.desktop(.button(0, true, 2))])
         _ = s.handle(mouse(.leftMouseUp), now: 1.06)
-        for _ in 0..<11 { precondition(s.move(dx: -1, dy: 0, now: 2).isEmpty) }
-        precondition(s.move(dx: -1, dy: 0, now: 2.1) == [.leave])
+        precondition(s.move(dx: -1, dy: 0, now: 2) == [.leave])
+        precondition(s.returnOverflow == 1 && s.edgeFrame == nil)
         precondition(s.closed && s.flush(now: 3).isEmpty)
     }
 
@@ -288,19 +305,69 @@ struct DesktopInputTests {
         }
     }
 
-    static func staleReturnPressure() {
-        for side in [DesktopSide.left, .right] {
-            let sign: CGFloat = side == .right ? -1 : 1
-            var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side)
-            _ = stream.begin([])
-            _ = stream.move(dx: 0, dy: 1, now: 0.1)
-            _ = stream.move(dx: sign * 31, dy: 0, now: 0.2)
-            precondition(!stream.closed)
-            _ = stream.move(dx: sign, dy: 0, now: 1.2)
-            precondition(!stream.closed)
-            precondition(stream.move(dx: sign * 11, dy: 0, now: 1.25) == [.leave])
+    static func returnDisplacement(_ side: DesktopSide) {
+        let towardA: CGFloat = side == .right ? -1 : 1
+        let edgeB: UInt16 = side == .right ? 0 : 1439
+        // B has 900 points of vertical travel, A has 1080 and a global offset.
+        let screen = CaptureScreen(id: 4, frame: CGRect(x: -1920, y: 100, width: 1920, height: 1081),
+                                   bounds: CGRect(x: -1920, y: -280, width: 1920, height: 1081))
+        let edgeA: CGFloat = side == .right ? -1 : -1920
+        func start() -> DesktopStream {
+            var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side)
+            _ = s.begin([])
+            return s
         }
-        print("PASS: old pressure at the return edge expires on both sides")
+
+        var s = start()
+        _ = s.move(dx: 0, dy: 1, now: 0.1)
+        precondition(s.move(dx: towardA * 31, dy: 0, now: 0.2) == [.leave])
+        precondition(s.returnOverflow == 11 && s.edgeFrame == .desktop(.move(edgeB, 451)))
+
+        // With two points left on B, the very next ten-point stroke must
+        // land eight points inside A, even without a continuous approach.
+        enum Approach: CaseIterable { case pause, click, reverse, continuous }
+        for approach in Approach.allCases {
+            s = start()
+            _ = s.move(dx: towardA * (approach == .reverse ? 19 : 18), dy: 0, now: 0.100)
+            switch approach {
+            case .click:
+                _ = s.handle(mouse(.leftMouseDown), now: 0.105)
+                _ = s.handle(mouse(.leftMouseUp), now: 0.110)
+            case .reverse:
+                _ = s.move(dx: -towardA, dy: 0, now: 0.110)
+            case .continuous, .pause: break
+            }
+            precondition(!s.closed && s.edgeFrame == nil)
+            let now = approach == .pause ? 1.2 : 0.120
+            precondition(s.move(dx: towardA * 10, dy: 0, now: now) == [.leave])
+            precondition(s.closed && s.returnOverflow == 8 && s.edgeFrame == .desktop(.move(edgeB, 450)))
+            precondition(s.returnPoint(on: screen) == CGPoint(x: edgeA + towardA * 8, y: 260))
+            precondition(s.move(dx: towardA, dy: 0, now: now + 0.01).isEmpty && s.flush(now: now + 0.02).isEmpty)
+        }
+
+        // Preserve subpoint position on B and all remaining motion on A.
+        // Only the opposite edge of the actual screen can clip the landing.
+        for extra: CGFloat in [0.125, 0.5, 0.75, 1, 17, 31, 600, 1500, 2400] {
+            s = start()
+            _ = s.move(dx: towardA * 18.5, dy: 0, now: 0.100)
+            precondition(s.move(dx: towardA * (1.5 + extra), dy: 0, now: 0.500) == [.leave])
+            precondition(s.returnOverflow == extra)
+            precondition(s.returnPoint(on: screen).x == edgeA + towardA * min(extra, 1919))
+        }
+
+        // B consumes 2/10 of the stroke, so the crossing is 10 points
+        // above/below its midpoint. Scale that to 12 on A, then add 40.
+        for sign: CGFloat in [-1, 1] {
+            s = start()
+            _ = s.move(dx: towardA * 18, dy: 0, now: 0.100)
+            precondition(s.move(dx: towardA * 10, dy: sign * 50, now: 0.101) == [.leave])
+            let crossing = 450 + sign * 10
+            precondition(s.verticalFraction == crossing / 900)
+            precondition(s.edgeFrame == .desktop(.move(edgeB, UInt16(crossing))))
+            let point = s.returnPoint(on: screen)
+            precondition(point.x == edgeA + towardA * 8 && abs(point.y - (260 + sign * 52)) < 1e-6)
+        }
+        print("PASS: \(side), B-to-A displacement after pauses, clicks and reversals, fractional and diagonal travel")
     }
 
     static func immediateReturn(_ side: DesktopSide) {
@@ -311,6 +378,10 @@ struct DesktopInputTests {
             return s
         }
 
+        let frame = CGRect(origin: .zero, size: size)
+        let screen = CaptureScreen(id: 1, frame: frame, bounds: frame)
+        let border: CGFloat = side == .left ? 0 : frame.maxX - 1
+        let edgeB: UInt16 = side == .right ? 0 : 1439
         // At 120 Hz the entire approach takes longer than 50 ms. Only the
         // time between adjacent samples matters, including the final point.
         for extra in 0...11 {
@@ -320,7 +391,10 @@ struct DesktopInputTests {
                 precondition(!s.closed)
             }
             precondition(s.move(dx: towardA * CGFloat(1 + extra), dy: 7, now: 20.0 / 120) == [.leave])
-            precondition(s.closed && s.verticalFraction == 476.0 / 900)
+            let crossingY = 469 + 7 / CGFloat(1 + extra)
+            precondition(s.closed && abs(s.verticalFraction * 900 - crossingY) < 1e-6)
+            let point = s.returnPoint(on: screen)
+            precondition(point.x == border + towardA * CGFloat(extra) && abs(point.y - 476) < 1e-6)
             precondition(s.move(dx: towardA, dy: 3, now: 0.2).isEmpty && s.flush(now: 0.3).isEmpty)
         }
 
@@ -330,19 +404,14 @@ struct DesktopInputTests {
         precondition(s.move(dx: towardA * 7, dy: -3, now: 0.101).isEmpty && s.movePending)
         precondition(s.move(dx: towardA * 5, dy: -4, now: 0.102) == [.leave])
         precondition(s.closed && !s.movePending && s.flush(now: 0.2).isEmpty && s.verticalFraction == 441.0 / 900)
+        precondition(s.edgeFrame == .desktop(.move(edgeB, 441)))
 
         s = fresh()
         _ = s.move(dx: towardA * 17, dy: 1, now: 0.100)
         _ = s.move(dx: 0, dy: 3, now: 0.104)
         precondition(s.move(dx: towardA * 3, dy: 2, now: 0.108) == [.leave])
         precondition(s.returnOverflow == 0 && s.verticalFraction == 456.0 / 900)
-        let frame = CGRect(origin: .zero, size: size)
-        let screen = CaptureScreen(id: 1, frame: frame, bounds: frame)
-        let border: CGFloat = side == .left ? 0 : frame.maxX - 1
-        for (overflow, distance): (CGFloat, CGFloat) in [(0, 6), (17, 17), (600, 30)] {
-            let point = screen.returnPoint(fraction: s.verticalFraction, side: side, overflow: overflow)
-            precondition(point.x == border + towardA * distance && abs(point.y - 456) < 1e-6)
-        }
+        precondition(s.returnPoint(on: screen).x == border)
 
         // A single sweep is enough from 24 points inside B. During the first
         // 60 ms require eight points of actual travel into B before reversing.

@@ -27,6 +27,30 @@ final class DesktopCursorAnchor {
     private let warp: (CGPoint) -> Bool
     private var missedChecks = 0
 
+    private static func returnWarp(_ point: CGPoint) -> Bool {
+        // Keep the session source alive for the warp. Request no local
+        // input suppression on this source, without changing system settings.
+        let source = CGEventSource(stateID: .combinedSessionState)
+        source?.localEventsSuppressionInterval = 0
+        return withExtendedLifetime(source) { CGWarpMouseCursorPosition(point) == .success }
+    }
+
+    // Reconnect physical motion immediately *after* the final warp, even
+    // for a background tap that did not explicitly detach. Do not post a
+    // second movement or queue a correction over the user's next sample.
+    static func restore(to point: CGPoint?, detached: Bool,
+                        warp: (CGPoint) -> Bool = DesktopCursorAnchor.returnWarp,
+                        associate: () -> Bool = { CGAssociateMouseAndMouseCursorPosition(1) == .success }) -> Bool {
+        let moved = point.map(warp) ?? false
+        if moved || detached {
+            let connected = associate()
+            // macOS can deny association to an inactive app. Only the
+            // foreground capture explicitly detached the physical device.
+            if detached && !connected { return false }
+        }
+        return point == nil || moved
+    }
+
     init?(on screen: CaptureScreen,
           read: @escaping () -> CGPoint? = { CGEvent(source: nil)?.location },
           warp: ((CGPoint) -> Bool)? = nil) {
@@ -68,7 +92,7 @@ final class DesktopCursorAnchor {
 /// the edge. It owns no input history. Returning to A invalidates the port.
 final class DesktopHandoff {
     enum Failure: Equatable {
-        case permission, secureInput, filter, cursor, capsLock, timeout, disabled, foreground
+        case permission, secureInput, filter, cursor, restore, capsLock, timeout, disabled, foreground
 
         var label: String {
             switch self {
@@ -76,6 +100,7 @@ final class DesktopHandoff {
             case .secureInput: return "安全输入"
             case .filter: return "接管失败"
             case .cursor: return "指针未固定"
+            case .restore: return "指针归还异常"
             case .capsLock: return "检查大小写"
             case .timeout: return "响应超时"
             case .disabled: return "系统暂停"
@@ -88,6 +113,7 @@ final class DesktopHandoff {
             case .secureInput: return "A 正在使用安全输入。请离开密码输入框，再从屏幕内侧移向边缘。"
             case .filter: return "A 无法接管完整的键鼠输入。请检查辅助功能授权，必要时重新打开应用。"
             case .cursor: return "无法固定 A 的指针，已停止转发。请检查辅助功能授权和显示器连接后重试。"
+            case .restore: return "已停止转发，但未能恢复 A 的指针位置或移动。请检查显示器和辅助功能授权。"
             case .capsLock: return "未能确认 A 的大小写锁定已恢复，请在 A 检查 Caps Lock。"
             case .timeout: return "A 的键鼠响应超时，已交还本机。请将指针向内移动一小段再试。"
             case .disabled: return "系统已暂停键鼠转发，控制权在 A。请确认系统状态后重新移向边缘。"

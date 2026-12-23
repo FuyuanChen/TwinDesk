@@ -42,7 +42,7 @@ struct DesktopHandoffTests {
                 let frames = stream.handle(input, now: now)
                 if frames.contains(.leave) {
                     transfer?.stop()
-                    local = screen.returnPoint(fraction: stream.verticalFraction, side: side, overflow: stream.returnOverflow)
+                    local = stream.returnPoint(on: screen)
                 } else { send(frames) }
             }
 
@@ -101,6 +101,68 @@ struct DesktopHandoffTests {
         position = nil
         precondition(!ignored.check())
         print("PASS: manual entry, missing positions, wrong screen and refused or ineffective cursor corrections")
+    }
+
+    static func testReturnMotion() {
+        // All 512 ways to divide ten whole points into consecutive samples.
+        // Start two points from the seam. Once the tap stops, later samples
+        // are native movement on A, modelled here without touching the OS.
+        let box = CGRect(x: -1600, y: -100, width: 1600, height: 901)
+        let screen = CaptureScreen(id: 1, frame: box, bounds: box)
+        for side: DesktopSide in [.left, .right] {
+            let direction: CGFloat = side == .left ? 1 : -1
+            let border = side == .left ? box.minX : box.maxX - 1
+            for gap in [0.001, 0.120] {
+                for mask in 0..<512 {
+                    var stream = DesktopStream(size: box.size, verticalFraction: 0.5, now: 0, side: side)
+                    _ = stream.begin([])
+                    _ = stream.move(dx: direction * 18, dy: 0, now: 1)
+                    var point: CGPoint?
+                    var connected = false
+                    var last = 0
+                    for i in 1...10 where i == 10 || mask & (1 << (i - 1)) != 0 {
+                        let dx = direction * CGFloat(i - last)
+                        last = i
+                        if stream.closed {
+                            precondition(connected)
+                            point!.x += dx
+                            continue
+                        }
+                        let frames = stream.move(dx: dx, dy: 0, now: 1 + gap + Double(i) * 0.001)
+                        if frames == [.leave] {
+                            precondition(DesktopCursorAnchor.restore(to: stream.returnPoint(on: screen), detached: false,
+                                warp: { p in
+                                    precondition(point == nil && !connected)
+                                    point = p
+                                    return true
+                                }, associate: {
+                                    precondition(point != nil && !connected)
+                                    connected = true
+                                    return true
+                                }))
+                        }
+                    }
+                    precondition(connected && point == CGPoint(x: border + 8 * direction, y: 350))
+                }
+            }
+        }
+        print("PASS: all 2048 split motions preserve 10 = 2 on B + 8 on A across immediate and paused returns")
+
+        var calls = [String]()
+        func restore(_ p: CGPoint?, detached: Bool, moved: Bool = true, reconnected: Bool = true) -> Bool {
+            calls = []
+            return DesktopCursorAnchor.restore(to: p, detached: detached,
+                warp: { _ in calls.append("warp"); return moved },
+                associate: { calls.append("associate"); return reconnected })
+        }
+        precondition(restore(nil, detached: false) && calls.isEmpty)
+        precondition(restore(nil, detached: true) && calls == ["associate"])
+        precondition(!restore(.zero, detached: false, moved: false) && calls == ["warp"])
+        precondition(!restore(.zero, detached: true, moved: false) && calls == ["warp", "associate"])
+        precondition(!restore(.zero, detached: true, reconnected: false) && calls == ["warp", "associate"])
+        precondition(restore(.zero, detached: false, reconnected: false) && calls == ["warp", "associate"])
+        precondition(restore(.zero, detached: true) && calls == ["warp", "associate"])
+        print("PASS: pointer positioning followed immediately by association, unplug and failure handling")
     }
 
     static func testCapsLock() {
@@ -205,6 +267,7 @@ struct DesktopHandoffTests {
     static func main() {
         testCapsLock()
         testCursorAnchor()
+        testReturnMotion()
         let a = DesktopCaptureLease(), b = DesktopCaptureLease()
         precondition(!a.acquire(background: false, foreground: false))
         precondition(a.acquire(background: true, foreground: false))

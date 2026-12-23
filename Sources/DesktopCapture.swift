@@ -343,14 +343,12 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         overlay?.delegate = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        fraction = stream?.verticalFraction ?? fraction
-        let overflow = stream?.returnOverflow
+        let edgeFrame = stream?.edgeFrame
+        let destination = reposition && CGDisplayIsActive(screen.id) != 0 &&
+            CGDisplayBounds(screen.id) == screen.bounds ? stream?.returnPoint(on: screen) : nil
         stream = nil
-        if reposition && wasControlling && CGDisplayIsActive(screen.id) != 0 &&
-           CGDisplayBounds(screen.id) == screen.bounds {
-            CGWarpMouseCursorPosition(screen.returnPoint(fraction: fraction, side: side, overflow: overflow))
-        }
-        if detached { CGAssociateMouseAndMouseCursorPosition(1); detached = false }
+        let restored = DesktopCursorAnchor.restore(to: destination, detached: detached)
+        detached = false
         if hidden {
             CGDisplayShowCursor(CGDisplayIsActive(screen.id) != 0 ? screen.id : CGMainDisplayID())
             hidden = false
@@ -358,9 +356,12 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         overlay?.orderOut(nil)
         lease.release()
         if wasControlling && notify {
-            changed(false)
+            // Return A's pointer before sending the last position on B.
+            if let edgeFrame { session.send(edgeFrame) }
             session.send(.leave)
-            if capsLock.failed { activationFailed(.capsLock) }
+            changed(false)
+            if !restored { activationFailed(.restore) }
+            else if capsLock.failed { activationFailed(.capsLock) }
         }
         watchEdge(returnedAt: wasControlling ? ProcessInfo.processInfo.systemUptime : nil)
     }
