@@ -1,10 +1,10 @@
-# A 端 IOHID 验证分支
+# Pointer Lab 0.1.1 · LOGI M240 B 独占实验
 
-**[下载 PointerLab.zip](https://github.com/FuyuanChen/TwinDesk/raw/refs/heads/test-iohid-pointer-lab/dist/PointerLab.zip)** · [SHA-256](dist/PointerLab.zip.sha256) · [操作说明](Experiments/PointerLab/README.md) · [本机测试结果](Experiments/PointerLab/Docs/Validation.md) · [源码](Experiments/PointerLab/)
+**[下载 PointerLab.zip](https://github.com/FuyuanChen/TwinDesk/raw/refs/heads/test-iohid-pointer-lab/dist/PointerLab.zip)** · [SHA-256](dist/PointerLab.zip.sha256) · [操作说明](Experiments/PointerLab/README.md) · [四轮实机测试报告](Experiments/PointerLab/Docs/M240B-Validation.md) · [源码](Experiments/PointerLab/)
 
-本分支用独立的 Pointer Lab 验证外接鼠标隔离。解压后保留整个 `PointerLab` 文件夹，在接蓝牙鼠标的 A 上使用。无需覆盖 TwinDesk，B 无需更新。下方的 `TwinDesk.zip` 仍然是 1.0.9。
+本版仅匹配与实测 LOGI M240 B 一致的蓝牙接口。解压后保留整个 `PointerLab` 文件夹，在连接鼠标的 Mac A 上使用。无需覆盖 TwinDesk，B 无需更新。下方的 `TwinDesk.zip` 仍然是 1.0.9。
 
-在解压后的 `PointerLab` 目录中运行 `./probe.sh inventory` 只读检查设备与输入监控状态。双击 `build/Pointer Lab.app` 只会演示 5 秒合成轨迹。程序使用临时签名，未经公证。请勿给终端授权或关闭系统安全检查。
+双击 `PointerLab/build/Pointer Lab.app` 进入授权窗口。确认鼠标已识别后，可为 Pointer Lab 申请输入监控。授权后不会自动独占鼠标。在解压后的 `PointerLab` 目录中运行 `./probe.sh preflight` 可检查实际位移轴。程序使用临时签名，未经公证。请勿给终端授权或关闭系统安全检查。
 
 独占测试会暂时中断选定鼠标对本机的控制。只在有备用触控板、已确认设备和权限时按[真机实验步骤](Experiments/PointerLab/README.md#另行授权的真机实验)单独进行。验证期间 B 为本地模拟窗口。真实双机单光标效果仍待验证。
 

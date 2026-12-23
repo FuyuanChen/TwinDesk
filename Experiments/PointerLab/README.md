@@ -4,7 +4,7 @@
 
 本版仅接受与本次实测一致的 M240 B 蓝牙接口。三轮正常试验中，A 的 2,575 次坐标采样最大偏移为 0 pt。另一次强制退出后，鼠标自动恢复。详见[四轮实机测试报告](Docs/M240B-Validation.md)和[脱敏读数](Docs/M240B-Readings.txt)。
 
-**版本说明**　此提交更新实验源码与测试记录。仓库根目录的 `dist/PointerLab.zip` 仍为 0.1.0，双击只会打开合成轨迹预览。要使用 0.1.1，请在本目录执行 `./build.sh`，然后打开 `build/Pointer Lab.app`。
+**安装包包含 Pointer Lab 0.1.1（构建号 2）、源码和实机记录。** 解压 `dist/PointerLab.zip` 后保留整个 `PointerLab` 目录，直接打开其中的 `build/Pointer Lab.app` 即可。使用 Git 源码时，在 `Experiments/PointerLab` 目录执行 `./build.sh` 构建应用。
 
 [0.1.0 验证记录](Docs/Validation.md) · [0.1.0 日志](Docs/Validation.log) · [平台风险与资料](Docs/PlatformRisks.md)
 
@@ -16,7 +16,7 @@
 
 双击 `Pointer Lab.app` 只进入授权窗口，显示设备识别结果和输入监控状态。确认仅匹配一个接口后，可按「申请输入监控」向 macOS 申请权限。若系统已拒绝，可点击「打开系统设置」查看。仅在你认可应用权限范围时为 Pointer Lab 授权。系统提示重启应用时，请按提示重新打开原路径的应用，确认「已识别」和「已授权」，再关闭窗口。授权后不会自动执行实验。授权说明可参考 [Apple 输入监控指南](https://support.apple.com/zh-cn/guide/mac-help/mchl4cedafb6/26/mac/26)。
 
-以下命令在源码目录完成构建后使用。每次重建都要重新核对应用身份和授权状态。通过 LaunchServices 后台启动可以单独记录应用身份下的权限状态。
+以下命令在解压后的 `PointerLab` 目录或已完成构建的源码目录中使用。每次重建都要重新核对应用身份和授权状态。通过 LaunchServices 后台启动可以单独记录应用身份下的权限状态。
 
 ```sh
 ./probe.sh inventory
