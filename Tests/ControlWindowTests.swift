@@ -185,108 +185,105 @@ struct ControlWindowTests {
             for y in 0..<image.pixelsHigh { precondition(image.colorAt(x: x, y: y)?.alphaComponent == 0) }
         }
         let frame = screen.frame
+        let bounds = screen.bounds
+        let y = bounds.minY + (frame.maxY - visible.midY) * bounds.height / frame.height
         for hidden in [false, true] {
             if hidden { NSApp.hide(nil) }
-            for x in [frame.minX, frame.maxX - 1] {
-                let entry = CGPoint(x: x, y: frame.midY)
-                var position = CGPoint(x: x, y: screen.bounds.midY)
-                var selected: NSCursor?
-                let panel = DesktopCursorPanel(on: screen, visibleFrame: visible, at: entry,
-                                               selectCursor: { selected = $0 })!
-                let anchor = DesktopCursorAnchor(on: screen, read: { position }, warp: { target in
-                    precondition(selected === DesktopCursorPanel.blank && target == panel.target)
-                    position = target
-                    return true
+            for x in [bounds.minX, bounds.maxX - 1] {
+                let entry = CGPoint(x: x, y: y)
+                let anchor = DesktopCursorAnchor(on: screen, read: { entry }, warp: { _ in
+                    preconditionFailure("Window visibility must not reposition the cursor")
                 })!
                 let transfer = DesktopHandoff(cursor: anchor)
+                var selected: NSCursor?
+                let panel = DesktopCursorPanel(on: screen, at: anchor.point, selectCursor: { selected = $0 })!
                 precondition(!panel.canBecomeKey && !panel.canBecomeMain && !panel.canHide)
                 precondition(!panel.isOpaque && !panel.hasShadow && panel.backgroundColor.alphaComponent == 0)
-                precondition(visible.contains(panel.frame) && !panel.frame.contains(entry))
-                precondition(panel.frame.width <= 256 && panel.frame.height <= 256)
                 precondition(panel.styleMask.contains(.nonactivatingPanel) && panel.acceptsMouseMovedEvents)
-                precondition(panel.frame.midX == floor(visible.midX) && panel.frame.midY == floor(visible.midY))
                 precondition(panel.contentView?.trackingAreas.contains(where: {
-                    $0.options.contains([.activeAlways, .mouseEnteredAndExited, .mouseMoved])
+                    $0.options.contains([.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved])
                 }) == true)
+                let edgeX = x == bounds.minX ? frame.minX : frame.maxX - frame.width / bounds.width
+                precondition(abs(panel.hitPoint.x - edgeX) < 0.001 && abs(panel.hitPoint.y - visible.midY) < 0.001)
+                precondition(frame.contains(panel.frame) && panel.frame.contains(panel.hitPoint))
+                precondition(panel.frame.width <= 128 && panel.frame.height <= 128)
                 let wasHidden = NSApp.isHidden
-                panel.present()
-                let deadline = DesktopPendingMotion(now: ProcessInfo.processInfo.systemUptime).deadline
-                while !panel.parked {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    precondition(now < deadline)
-                    let outcome = panel.update(now: now, park: transfer.parkCursor)
-                    if outcome == .ready { precondition(panel.parked); break }
-                    precondition(outcome == .waiting && position != panel.target && selected == nil)
-                    RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
+                func expectOwnership(_ expected: Bool) {
+                    let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+                    repeat {
+                        RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
+                        panel.update(now: ProcessInfo.processInfo.systemUptime)
+                        precondition(!NSApp.isActive && NSApp.isHidden == wasHidden)
+                        precondition(!panel.isKeyWindow && !panel.isMainWindow)
+                        precondition(transfer.checkCursor() && anchor.point == entry)
+                        let hit = NSWindow.windowNumber(at: panel.hitPoint, belowWindowWithWindowNumber: 0)
+                        if (hit == panel.windowNumber) == expected && panel.ownsPoint == expected { return }
+                    } while ProcessInfo.processInfo.systemUptime < deadline
+                    preconditionFailure("Expected ownership \(expected) at original entry \(panel.hitPoint)")
                 }
-                precondition(!NSApp.isActive && NSApp.isHidden == wasHidden && !panel.isKeyWindow && !panel.isMainWindow)
-                precondition(position == panel.target && transfer.checkCursor())
-                precondition(panel.update(now: ProcessInfo.processInfo.systemUptime + 0.25) { _ in fatalError("duplicate parking") } == .ready)
+
+                // Initially covered, then visible, then covered again. Only
+                // our test window's hit region changes, never the mouse.
+                panel.ignoresMouseEvents = true
+                panel.present()
+                expectOwnership(false)
+                precondition(selected == nil)
+                panel.ignoresMouseEvents = false
+                expectOwnership(true)
+                precondition(selected === DesktopCursorPanel.blank)
                 var hides = [Bool]()
                 panel.hideUntilMoved { hides.append($0) }
-                selected = .arrow // another app reasserted its cursor without changing location
+                panel.hideUntilMoved { _ in preconditionFailure("Duplicate fallback") }
+                selected = .arrow
                 panel.refreshCursor()
                 precondition(selected === DesktopCursorPanel.blank && hides == [true, true])
-                // Remove our own hit region to model a Space change. No
-                // other app, actual input or desktop settings are touched.
+
                 panel.ignoresMouseEvents = true
-                let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
-                while NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == panel.windowNumber {
-                    precondition(ProcessInfo.processInfo.systemUptime < deadline)
-                    RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
-                }
-                let lost = ProcessInfo.processInfo.systemUptime + 1
-                precondition(panel.update(now: lost, park: transfer.parkCursor) == .unavailable)
+                expectOwnership(false)
+                selected = nil
+                let before = hides.count
+                panel.refreshCursor()
+                precondition(selected == nil && hides.count == before + 1 && hides.last == true)
+                panel.ignoresMouseEvents = false
+                expectOwnership(true)
+                precondition(selected === DesktopCursorPanel.blank && transfer.checkCursor())
+
                 transfer.stop()
                 panel.dismiss()
-                panel.dismiss()
-                precondition(!NSApp.isActive && NSApp.isHidden == wasHidden && NSApp.keyWindow == nil)
-                panel.refreshCursor()
+                precondition(selected === NSCursor.arrow && !panel.ownsPoint && !panel.isVisible)
                 precondition(hides.last == false && hides.filter { !$0 }.count == 1)
-                precondition(!panel.isVisible && selected === NSCursor.arrow)
-                precondition(!transfer.parkCursor(at: panel.target) && panel.update(now: ProcessInfo.processInfo.systemUptime, park: transfer.parkCursor) == .unavailable)
+                let restored = hides
+                selected = nil
+                panel.dismiss()
+                panel.refreshCursor()
+                panel.update(now: ProcessInfo.processInfo.systemUptime + 1)
+                panel.hideUntilMoved { _ in preconditionFailure("Fallback after dismissal") }
+                precondition(!NSApp.isActive && NSApp.isHidden == wasHidden && NSApp.keyWindow == nil)
+                precondition(!transfer.checkCursor() && !panel.ownsPoint && selected == nil && hides == restored)
             }
         }
-        print("PASS: transparent cursor, both edges, no activation, key or main window changes, restore on teardown")
+        print("PASS: both edge hits resume without activation or relocation, blank image and fallback restore once")
 
-        let origin = CGPoint(x: frame.minX, y: frame.midY)
-        let initial = CGPoint(x: screen.bounds.minX, y: screen.bounds.midY)
-        var pointer = initial
-        var cursor: NSCursor?
-        let anchor = DesktopCursorAnchor(on: screen, read: { pointer }, warp: { pointer = $0; return true })!
-        let transfer = DesktopHandoff(cursor: anchor)
-        let covered = DesktopCursorPanel(on: screen, visibleFrame: visible, at: origin, selectCursor: { cursor = $0 })!
-        covered.ignoresMouseEvents = true
-        covered.present()
-        precondition(covered.update(now: 0, park: transfer.parkCursor) == .waiting)
-        precondition(covered.update(now: 0.1, park: transfer.parkCursor) == .waiting)
-        covered.dismiss()
-        precondition(!covered.parked && cursor == nil && pointer == initial)
-        pointer.x += 10
-        precondition(transfer.checkCursor() && pointer == initial)
-        transfer.stop()
-
-        let refused = DesktopCursorPanel(on: screen, visibleFrame: visible, at: origin, selectCursor: { cursor = $0 })!
-        refused.present()
-        let until = ProcessInfo.processInfo.systemUptime + 1.5
-        var outcome = DesktopCursorPanel.Update.waiting
-        while outcome == .waiting {
-            precondition(ProcessInfo.processInfo.systemUptime < until)
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
-            outcome = refused.update(now: ProcessInfo.processInfo.systemUptime, park: { _ in false })
-        }
-        precondition(outcome == .failed && cursor === NSCursor.arrow && !refused.parked)
-        refused.dismiss()
-        print("PASS: no parking under a covered panel, no forwarding on lost hits or failed parking")
-
+        // Global AppKit and Quartz origins differ. These synthetic displays
+        // are never ordered on screen, including the one at double scale.
         let external = CaptureScreen(id: 42, frame: CGRect(x: -1600, y: 500, width: 1600, height: 900),
                                     bounds: CGRect(x: -1600, y: -400, width: 1600, height: 900))
-        let visibleArea = CGRect(x: -1510, y: 500, width: 1510, height: 860)
-        let panel = DesktopCursorPanel(on: external, visibleFrame: visibleArea,
-                                       at: CGPoint(x: -1600, y: 1400), selectCursor: { _ in })!
-        precondition(visibleArea.contains(panel.frame) && panel.target == CGPoint(x: -755, y: 70))
-        precondition(DesktopCursorPanel(on: external, visibleFrame: .zero, at: .zero) == nil)
-        print("PASS: park inside the external display's usable area, away from Dock and hot corners")
+        let scaled = CaptureScreen(id: 43, frame: CGRect(x: 1440, y: -500, width: 1280, height: 720),
+                                  bounds: CGRect(x: 2880, y: 1360, width: 2560, height: 1440))
+        for (display, entry, expected) in [
+            (external, CGPoint(x: -1600, y: -399), CGPoint(x: -1600, y: 1399)),
+            (external, CGPoint(x: -1, y: 499), CGPoint(x: -1, y: 501)),
+            (scaled, CGPoint(x: 2880, y: 1361), CGPoint(x: 1440, y: 219.5)),
+            (scaled, CGPoint(x: 5439, y: 2799), CGPoint(x: 2719.5, y: -499.5))
+        ] {
+            let panel = DesktopCursorPanel(on: display, at: entry, selectCursor: { _ in
+                preconditionFailure("Offscreen cursor selection")
+            })!
+            precondition(panel.hitPoint == expected && panel.frame.contains(expected))
+            precondition(display.frame.contains(panel.frame))
+        }
+        precondition(DesktopCursorPanel(on: external, at: .zero) == nil)
+        print("PASS: exact original hit coordinates on negative-origin and differently scaled displays")
     }
 
     static func testMenu() {

@@ -65,7 +65,6 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private var screens: [CaptureScreen] = []
     private var window: ControlWindow?
     private var handoff: DesktopHandoff?
-    private var pendingMotion: DesktopPendingMotion?
     private var entryScreen: CaptureScreen?
     private var nextPermissionCheck: TimeInterval = 0
     private var backgroundEnabled: Bool
@@ -135,7 +134,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
               backgroundEnabled || (NSApp.isActive && !NSApp.isHidden) else { return }
         watcher = DesktopEdgeWatcher(side: side, screens: screens, returnedAt: returnedAt) { [weak self] source, screen in
             guard let self, self.watcher === source else { return }
-            let p = NSEvent.mouseLocation
+            let p = DesktopCaptureSystem.mouseLocation
             guard screen.isOuterEdge(p, side: self.side, in: self.screens) else { return }
             self.enter(on: screen, at: screen.fraction(at: p))
         }
@@ -176,18 +175,15 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private func tick() {
         guard !configuring else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if IsSecureEventInputEnabled() { return interrupted(.secureInput) }
+        if DesktopCaptureSystem.secure { return interrupted(.secureInput) }
         if let handoff {
-            guard handoff.active else { return interrupted(DesktopHandoff.blocker ?? .disabled) }
-            if pendingMotion != nil { return completeParking(handoff) }
+            guard DesktopCaptureSystem.active(handoff) else { return interrupted(DesktopCaptureSystem.blocker ?? .disabled) }
             if now >= nextPermissionCheck || capsLock.pending {
                 nextPermissionCheck = now + 0.125
-                if let reason = DesktopHandoff.blocker { return interrupted(reason) }
+                if let reason = DesktopCaptureSystem.blocker { return interrupted(reason) }
             }
-            guard let panel else { return interrupted(.cursor) }
-            let outcome = panel.update(now: now, park: handoff.parkCursor)
+            panel?.update(now: now)
             guard self.handoff === handoff else { return }
-            guard outcome == .ready else { return interrupted(.cursor) }
             guard handoff.checkCursor() else { return interrupted(.cursor) }
             capsLock.tick()
             emit(stream?.flush(now: now) ?? [])
@@ -206,23 +202,23 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     func enter() {
-        let p = NSEvent.mouseLocation
+        let p = DesktopCaptureSystem.mouseLocation
         guard let screen = screens.first(where: { $0.contains(p) }) else { return }
         enter(on: screen, at: 0.5)
     }
 
     private func enter(on screen: CaptureScreen, at fraction: CGFloat) {
-        guard entryScreen == nil, running, !configuring, canEnter(), NSEvent.pressedMouseButtons == 0 else { return }
+        guard entryScreen == nil, running, !configuring, canEnter(), DesktopCaptureSystem.buttons == 0 else { return }
         // A display notification can be queued behind an edge callback.
         // Drop that crossing when an unplug or rearrangement changed its seam.
         guard screens == CaptureScreen.current() else { return displaysChanged() }
-        guard !IsSecureEventInputEnabled() else { return activationFailed(.secureInput) }
+        guard !DesktopCaptureSystem.secure else { return activationFailed(.secureInput) }
         // Revocation or an explicit foreground-only choice must not turn an
         // edge gesture in another app into a forced focus switch.
         let foreground = NSApp.isActive && !NSApp.isHidden && NSApp.keyWindow?.isVisible == true &&
             NSApp.keyWindow?.isMiniaturized == false
         guard lease.acquire(background: backgroundEnabled, foreground: foreground) else { return }
-        guard DesktopPointerLock.shared.recover() else {
+        guard DesktopCaptureSystem.pointer.recover() else {
             lease.release()
             return activationFailed(.restore)
         }
@@ -234,7 +230,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             startHandoff(on: screen)
             return
         }
-        let overlay = ControlWindow(screen: screen, at: NSEvent.mouseLocation)
+        let overlay = ControlWindow(screen: screen, at: DesktopCaptureSystem.mouseLocation)
         guard running, entryScreen == screen, !configuring, window == nil else { return }
         window = overlay
         overlay.delegate = self
@@ -246,20 +242,14 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     private func startHandoff(on screen: CaptureScreen) {
-        guard let display = NSScreen.screens.first(where: {
-            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == screen.id
-        }), let panel = DesktopCursorPanel(on: screen, visibleFrame: display.visibleFrame, at: NSEvent.mouseLocation),
-              let cursor = DesktopCursorAnchor(on: screen)
+        // Sample once. Moving the pointer to the middle of the screen here
+        // would turn a system reposition into a large return delta on B.
+        guard let cursor = DesktopCaptureSystem.anchor(on: screen),
+              let panel = DesktopCaptureSystem.panel(on: screen, at: cursor.point)
         else { return interrupted(.cursor) }
         let transfer = DesktopHandoff(cursor: cursor)
-        transfer.waitingForCursor = { [weak self] in self?.pendingMotion != nil }
         transfer.deliver = { [weak self, weak transfer] event in
-            guard let self, let transfer, self.handoff === transfer else { return }
-            if self.pendingMotion != nil {
-                if self.pendingMotion?.append(event) != true { self.interrupted(.cursor) }
-                return
-            }
-            guard self.stream != nil else { return self.leave() }
+            guard let self, let transfer, self.handoff === transfer, self.stream != nil else { return }
             self.forward(event)
         }
         transfer.finish = { [weak self, weak transfer] reason in
@@ -270,54 +260,30 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             default: self.leave()
             }
         }
-        if let reason = transfer.start() { return interrupted(reason) }
+        if let reason = DesktopCaptureSystem.start(transfer) { return interrupted(reason) }
         guard running, entryScreen == screen, !configuring, handoff == nil else {
             transfer.stop()
             return
         }
         handoff = transfer
-        pendingMotion = DesktopPendingMotion(now: ProcessInfo.processInfo.systemUptime)
-        // Even a transient activation grays the selection in the front app.
-        // Keep its key window, Space and first responder intact throughout.
         self.panel = panel
-        panel.present()
-        // AppKit may process a disconnect or focus change while ordering
-        // a window. Do not acquire the mouse after the owner has gone.
-        guard handoff === transfer, self.panel === panel, running else { return }
-        startControlTimer()
-        completeParking(transfer)
-    }
-
-    private func completeParking(_ transfer: DesktopHandoff) {
-        guard handoff === transfer, let pendingMotion, let panel, running else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now < pendingMotion.deadline else { return interrupted(.cursor) }
-        if let reason = DesktopHandoff.blocker { return interrupted(reason) }
-        guard transfer.active else { return interrupted(.disabled) }
-        let outcome = panel.update(now: now, park: transfer.parkCursor)
-        guard handoff === transfer, self.panel === panel, running else { return }
-        switch outcome {
-        case .waiting: return
-        case .unavailable, .failed: return interrupted(.cursor)
-        case .ready: break
-        }
-        // Quartz can decline to hide a background cursor. The verified
-        // blank panel and per-sample anchor stay in use regardless.
-        let lock = DesktopPointerLock.shared
+        let lock = DesktopCaptureSystem.pointer
         lock.acquire(detach: NSApp.isActive && !NSApp.isHidden)
         pointer = lock
-        if !lock.hidden { panel.hideUntilMoved(using: NSCursor.setHiddenUntilMouseMoves) }
-        self.pendingMotion = nil
-        nextPermissionCheck = now + 0.125
+        nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.125
+        // The validated event tap owns input. A transparent window is only
+        // for cursor appearance and cannot start, pause or end a transfer.
+        startControlTimer()
         beginStream()
-        if handoff === transfer, pendingMotion.offset != .zero {
-            emit(stream?.move(dx: pendingMotion.offset.x, dy: pendingMotion.offset.y, now: now) ?? [])
-        }
+        guard handoff === transfer, self.panel === panel, running else { return }
+        panel.present()
+        guard handoff === transfer, self.panel === panel, running else { return }
+        if !lock.hidden { panel.hideUntilMoved(using: DesktopCaptureSystem.hideUntilMoved) }
+        panel.update(now: ProcessInfo.processInfo.systemUptime)
     }
 
     private func interrupted(_ reason: DesktopHandoff.Failure) {
-        // Losing the anchor isn't a crossing. Release A where it is.
-        leave(reposition: reason != .cursor, failure: reason)
+        leave(failure: reason)
     }
 
     private func disconnect() {
@@ -327,23 +293,23 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
 
     private func capture(_ overlay: ControlWindow) {
         guard window === overlay, stream == nil else { return }
-        let point = NSEvent.mouseLocation
-        guard NSEvent.pressedMouseButtons == 0, overlay.entryScreen.contains(point) else { return leave() }
+        let point = DesktopCaptureSystem.mouseLocation
+        guard DesktopCaptureSystem.buttons == 0, overlay.entryScreen.contains(point) else { return leave() }
         guard overlay.receivesMouse(at: point) else { return }
         // Keep the cursor where the overlay received it. A warp to the
         // centre can contaminate the next relative mouse delta on macOS.
-        let lock = DesktopPointerLock.shared
+        let lock = DesktopCaptureSystem.pointer
         guard lock.acquireForTransfer(foreground: NSApp.isActive && !NSApp.isHidden && overlay.isKeyWindow)
         else { return interrupted(lock.recover() ? .cursor : .restore) }
         pointer = lock
-        guard overlay.receivesMouse(at: NSEvent.mouseLocation) else { return leave() }
+        guard overlay.receivesMouse(at: DesktopCaptureSystem.mouseLocation) else { return leave() }
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
             .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
             .otherMouseDragged, .scrollWheel, .keyDown, .keyUp, .flagsChanged]
         monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             guard let self, let window = self.window, window.isKeyWindow, NSApp.isActive,
                   self.stream != nil, event.window == nil || event.window === window else { return event }
-            if IsSecureEventInputEnabled() {
+            if DesktopCaptureSystem.secure {
                 self.interrupted(.secureInput)
                 return event
             }
@@ -384,11 +350,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
 
     private func leave(notify: Bool = true, reposition: Bool = true, failure: DesktopHandoff.Failure? = nil) {
         guard let screen = entryScreen else { return }
-        pendingMotion = nil
         entryScreen = nil
         let wasControlling = stream != nil
         if wasControlling {
-            let restore = capsLock.pending && !IsSecureEventInputEnabled() &&
+            let restore = capsLock.pending && !DesktopCaptureSystem.secure &&
                 (handoff.map { $0.active && AXIsProcessTrusted() } ?? (NSApp.isActive && window?.isKeyWindow == true))
             capsLock.end(allowRestore: restore)
         }
@@ -396,6 +361,9 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         timer = nil
         moveTimer?.invalidate()
         moveTimer = nil
+        // A failure is not a normal crossing. If the display still exists,
+        // undo any local drift at the original entry coordinate.
+        let entry = handoff?.entryPoint
         handoff?.stop()
         handoff = nil
         let overlay = window
@@ -404,8 +372,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         let edgeFrame = stream?.edgeFrame
-        let destination = reposition && CGDisplayIsActive(screen.id) != 0 &&
-            CGDisplayBounds(screen.id) == screen.bounds ? stream?.returnPoint(on: screen) : nil
+        let validDisplay = reposition && CGDisplayIsActive(screen.id) != 0 && CGDisplayBounds(screen.id) == screen.bounds
+        let destination = validDisplay ? (failure == .cursor ? entry : stream?.returnPoint(on: screen)) : nil
         stream = nil
         if wasControlling && notify {
             // Ask B to hide as soon as the edge has been reached. Queue
@@ -413,8 +381,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             if let edgeFrame { session.send(edgeFrame) }
             session.send(.leave)
         }
-        // Warp back before removing the blank image so the parking point
-        // cannot flash into view on the way out.
+        // Position the local pointer before revealing its image.
         let restored = pointer?.release(to: destination) ?? true
         pointer = nil
         panel?.dismiss()

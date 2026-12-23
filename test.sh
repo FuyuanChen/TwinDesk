@@ -14,6 +14,10 @@ if [[ "${1:-}" == "--window-hit-test" ]]; then
     compile -D LAB_TESTING Sources/USBLink.swift Sources/Model.swift Sources/RememberedPeer.swift Sources/Session.swift Sources/Discovery.swift \
         Sources/Desk*.swift Sources/Paint.swift Tests/ControlWindowTests.swift -o "$d/hit"
     "$d/hit" "${2:-}"
+    # Link simulated devices in place of DesktopCaptureSystem. No real input.
+    compile Sources/{Model,DesktopInput,DesktopOutput,DesktopCapture,DesktopCursorPanel,DesktopHandoff}.swift \
+        Tests/CaptureHandoffTests.swift -o "$d/capture"
+    "$d/capture" "${2:-}"
     exit 0
 fi
 compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"

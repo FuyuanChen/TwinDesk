@@ -83,23 +83,6 @@ final class DesktopPointerLock {
     }
 }
 
-/// Preserve relative movement until the parking panel owns the pointer. Never queue
-/// key presses or clicks for a machine that hasn't acquired the pointer yet.
-struct DesktopPendingMotion {
-    private(set) var offset = CGPoint.zero
-    let deadline: TimeInterval
-
-    init(now: TimeInterval) { deadline = now + 0.4 }
-
-    mutating func append(_ event: NSEvent) -> Bool {
-        guard event.type == .mouseMoved else { return false }
-        let next = CGPoint(x: offset.x + event.deltaX, y: offset.y + event.deltaY)
-        guard next.x.isFinite, next.y.isFinite else { return false }
-        offset = next
-        return true
-    }
-}
-
 /// One owner for the process's keyboard and pointer, including the interval
 /// between requesting a foreground window and receiving its first event.
 /// Both capture modes acquire and release on the main run loop.
@@ -118,17 +101,14 @@ final class DesktopCaptureLease {
 }
 
 /// Swallowing a session event keeps it out of local apps, but WindowServer
-/// can still move A's cursor. Hold the entry point until the panel is ready.
+/// can still move A's cursor. Hold the original point for the whole transfer.
 /// B's position and AppKit's bottom-up screen coordinates never enter here.
 final class DesktopCursorAnchor {
-    private var point: CGPoint
-    private let bounds: CGRect
+    let point: CGPoint
     private let read: () -> CGPoint?
     private let warp: (CGPoint) -> Bool
     private var missedChecks = 0
-    private var parked = false
     private var needsFinalPin = false
-    private var parkingMove: (delta: CGPoint, expires: TimeInterval, samples: Int)?
 
     fileprivate static func returnWarp(_ point: CGPoint) -> Bool {
         // Keep the session source alive for the warp. Request no local
@@ -158,66 +138,12 @@ final class DesktopCursorAnchor {
           warp: ((CGPoint) -> Bool)? = nil) {
         guard let entry = read(), screen.bounds.contains(entry) else { return nil }
         self.point = entry
-        self.bounds = screen.bounds
         self.read = read
         self.warp = warp ?? { position in
             // A display can disappear before the layout notification arrives.
             CGDisplayIsActive(screen.id) != 0 && CGDisplayBounds(screen.id) == screen.bounds &&
                 CGWarpMouseCursorPosition(position) == .success
         }
-    }
-
-    func park(at target: CGPoint) -> Bool {
-        guard !parked, bounds.contains(target), let current = read(), warp(target) else { return false }
-        // A successful warp alone does not prove that the cursor actually
-        // reached our panel. An ignored warp must never start a transfer.
-        guard let result = read(), abs(result.x - target.x) < 1, abs(result.y - target.y) < 1 else {
-            _ = warp(point)
-            return false
-        }
-        let jump = CGPoint(x: (target.x - current.x).rounded(), y: (target.y - current.y).rounded())
-        if max(abs(jump.x), abs(jump.y)) >= 32 {
-            parkingMove = (jump, ProcessInfo.processInfo.systemUptime + 0.04, 3)
-        }
-        point = target
-        parked = true
-        missedChecks = 0
-        needsFinalPin = false
-        return true
-    }
-
-    // A reposition can be included in the next physical mouse delta.
-    // Remove at most one matching jump, retaining any coalesced real motion.
-    // Never subtract it from ordinary moves or from a later trip back to A.
-    func remoteInput(_ input: NSEvent) -> NSEvent {
-        guard var pending = parkingMove else { return input }
-        guard input.type == .mouseMoved, ProcessInfo.processInfo.systemUptime <= pending.expires,
-              let event = input.cgEvent else { parkingMove = nil; return input }
-        pending.samples -= 1
-        parkingMove = pending.samples > 0 ? pending : nil
-        let dx = input.deltaX - pending.delta.x
-        let dy = input.deltaY - pending.delta.y
-        // WindowServer may already have applied the physical part of a
-        // coalesced move to the absolute position. Check both locations,
-        // still requiring the independent delta evidence below.
-        let beforeMotion = CGPoint(x: event.location.x - dx, y: event.location.y - dy)
-        guard aligned(event.location) || aligned(beforeMotion) else { return input }
-        let rawX = event.getDoubleValueField(.eventUnacceleratedPointerMovementX)
-        let rawY = event.getDoubleValueField(.eventUnacceleratedPointerMovementY)
-        // With a fast push into B, a parking jump can exceed the entire
-        // distance to the seam and turn that push into an immediate return.
-        // Accept larger corrections only with independent signed raw motion
-        // that agrees with the remainder and contradicts the reported delta.
-        let small = abs(dx) <= 8 && abs(dy) <= 8 && abs(rawX) <= 8 && abs(rawY) <= 8
-        let reversed = (input.deltaX * rawX < 0 || input.deltaY * rawY < 0)
-            && abs(dx - rawX) <= 1 && abs(dy - rawY) <= 1
-        guard small || reversed, dx.isFinite, dy.isFinite,
-              abs(dx) <= CGFloat(Int32.max), abs(dy) <= CGFloat(Int32.max),
-              let corrected = event.copy() else { return input }
-        parkingMove = nil
-        corrected.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx.rounded()))
-        corrected.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy.rounded()))
-        return NSEvent(cgEvent: corrected) ?? input
     }
 
     private func aligned(_ current: CGPoint) -> Bool {
@@ -246,14 +172,15 @@ final class DesktopCursorAnchor {
         guard let current = read() else { return false }
         let pin = needsFinalPin
         needsFinalPin = false
-        if !pin && aligned(current) {
+        let atEntry = aligned(current)
+        if !pin && atEntry {
             missedChecks = 0
             return true
         }
-        // Count failures on the timer, not per hardware sample. Movement
-        // from one wrong position to another is not a successful correction.
+        // A correction may become observable on the next tick. Count only
+        // intervals where neither read ever reached the entry point.
         guard warp(point), let result = read() else { return false }
-        missedChecks = aligned(result) ? 0 : missedChecks + 1
+        missedChecks = atEntry || aligned(result) ? 0 : missedChecks + 1
         return missedChecks <= 3
     }
 }
@@ -326,21 +253,20 @@ final class DesktopHandoff {
     private var cursor: DesktopCursorAnchor?
     var deliver: (NSEvent) -> Void = { _ in }
     var finish: (Route) -> Void = { _ in }
-    var waitingForCursor: () -> Bool = { false }
 
     init(cursor: DesktopCursorAnchor) { self.cursor = cursor }
 
     // Also called by the control timer for cursor updates that arrive
     // after the tap callback, including the final movement in a burst.
     func checkCursor() -> Bool { cursor?.check() == true }
-    func parkCursor(at target: CGPoint) -> Bool { cursor?.park(at: target) == true }
+    var entryPoint: CGPoint? { cursor?.point }
 
     func forward(_ input: NSEvent) {
-        guard let remote = cursor?.remoteInput(input) else { return }
+        guard cursor != nil else { return }
         // Consume the original relative deltas even for coalesced frames.
         // Delivery may synchronously return to A or disconnect and clear
         // cursor. Never undo the return warp in that case.
-        deliver(remote)
+        deliver(input)
         switch input.type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             if let cursor, !cursor.hold(during: input) {
@@ -405,12 +331,6 @@ final class DesktopHandoff {
         let route = Self.route(type, code: code, flags: event.flags, secure: secure)
         switch route {
         case .forward:
-            // Until A owns the cursor, it is still the visible destination.
-            // A click or key must not disappear into a pending handoff.
-            if type != .mouseMoved && waitingForCursor() {
-                finish(.unavailable(.cursor))
-                return Unmanaged.passUnretained(event)
-            }
             guard let input = NSEvent(cgEvent: event) else { finish(.unavailable(.filter)); return nil }
             forward(input)
             return nil

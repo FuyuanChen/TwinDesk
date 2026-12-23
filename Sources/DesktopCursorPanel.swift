@@ -1,18 +1,17 @@
 import AppKit
 
-/// A parked pointer should be over our own blank cursor, away from the
-/// Dock, menu bar, hot corners and resize handles of other applications.
-/// Only this small region receives hits. It never takes keyboard focus.
+/// Put a nonactivating blank cursor window under the pointer. The input
+/// tap and the fixed Quartz point remain independent of window stacking.
 final class DesktopCursorPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
-    let target: CGPoint // Quartz coordinates on the display we left
-    private let centerPoint: CGPoint // AppKit point, fixed across Space changes
+    let hitPoint: CGPoint // AppKit coordinates of the exact Quartz entry point
     private let selectCursor: (NSCursor) -> Void
     private var untilMoved: ((Bool) -> Void)?
     private var presented = false
     private var nextCheck: TimeInterval = 0
-    private(set) var parked = false
+    private(set) var ownsPoint = false
+    private var selectedBlank = false
 
     static let blank = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16),
                                                flipped: false) { rect in
@@ -21,23 +20,20 @@ final class DesktopCursorPanel: NSPanel {
         return true
     }, hotSpot: .zero)
 
-    init?(on display: CaptureScreen, visibleFrame: CGRect, at entry: CGPoint,
+    init?(on display: CaptureScreen, at point: CGPoint,
           selectCursor: @escaping (NSCursor) -> Void = { $0.set() }) {
         let frame = display.frame
-        let area = frame.intersection(visibleFrame)
-        guard display.contains(entry), !area.isEmpty, !area.isInfinite else { return nil }
-        // Leave room for fast physical samples in any direction before the
-        // session tap pins the pointer again. Never cover the whole display.
-        let x = floor(area.midX)
-        let y = floor(area.midY)
-        let radius = min(128, floor(min(area.width, area.height) / 2) - 1)
-        guard radius >= 1 else { return nil }
-        let rect = NSRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
-        centerPoint = CGPoint(x: x, y: y)
         let bounds = display.bounds
-        target = CGPoint(x: bounds.minX + (x - frame.minX) * bounds.width / frame.width,
-                         y: bounds.minY + (frame.maxY - y) * bounds.height / frame.height)
-        guard bounds.contains(target) else { return nil }
+        guard !frame.isEmpty, !bounds.isEmpty, bounds.contains(point) else { return nil }
+        // Translate the one immutable Quartz sample, including scaled
+        // displays with negative origins. Only the window moves inward.
+        let x = frame.minX + (point.x - bounds.minX) * frame.width / bounds.width
+        let y = frame.maxY - (point.y - bounds.minY) * frame.height / bounds.height
+        hitPoint = CGPoint(x: x, y: y)
+        let size = min(128, frame.width, frame.height)
+        let rect = NSRect(x: min(frame.maxX - size, max(frame.minX, floor(x - size / 2))),
+                          y: min(frame.maxY - size, max(frame.minY, floor(y - size / 2))),
+                          width: size, height: size)
         self.selectCursor = selectCursor
         super.init(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel],
                    backing: .buffered, defer: false)
@@ -63,26 +59,15 @@ final class DesktopCursorPanel: NSPanel {
         display()
     }
 
-    // WindowServer publishes a new hit region asynchronously. Never
-    // forward into a covered panel or keep forwarding after it loses hits.
-    enum Update { case waiting, ready, unavailable, failed }
-
-    func update(now: TimeInterval, park: (CGPoint) -> Bool) -> Update {
-        guard presented else { return .unavailable }
-        guard now >= nextCheck else { return parked ? .ready : .waiting }
-        nextCheck = now + (parked ? 1.0 / 60 : DesktopEdge.tickInterval)
-        guard isVisible, !isKeyWindow, !isMainWindow,
-              NSWindow.windowNumber(at: centerPoint, belowWindowWithWindowNumber: 0) == windowNumber
-        else { return parked ? .unavailable : .waiting }
-        if !parked {
-            selectCursor(Self.blank)
-            guard park(target) else { selectCursor(.arrow); return .failed }
-            parked = true
-        }
-        // A warp need not generate a tracking event. Set the cursor explicitly
-        // after arrival and reassert it if another application changes it.
+    // A Dock animation, Space switch or delayed WindowServer update can
+    // obscure the panel without disabling the event tap. Only change the
+    // cursor image while this window actually owns the hit.
+    func update(now: TimeInterval) {
+        guard presented, now >= nextCheck else { return }
+        nextCheck = now + (ownsPoint ? 1.0 / 60 : DesktopEdge.tickInterval)
+        ownsPoint = isVisible && !isKeyWindow && !isMainWindow &&
+            NSWindow.windowNumber(at: hitPoint, belowWindowWithWindowNumber: 0) == windowNumber
         refreshCursor()
-        return .ready
     }
 
     override func mouseEntered(with event: NSEvent) { refreshCursor() }
@@ -91,14 +76,17 @@ final class DesktopCursorPanel: NSPanel {
     // Only used if Quartz refused a counted hide. A physical move can
     // clear this flag, so renew it with the image while we own the point.
     func hideUntilMoved(using change: @escaping (Bool) -> Void) {
-        guard presented, parked, untilMoved == nil else { return }
+        guard presented, untilMoved == nil else { return }
         untilMoved = change
         change(true)
     }
 
     func refreshCursor() {
-        guard presented, parked, isVisible else { return }
-        selectCursor(Self.blank)
+        guard presented else { return }
+        if ownsPoint && isVisible {
+            selectCursor(Self.blank)
+            selectedBlank = true
+        }
         untilMoved?(true)
     }
 
@@ -108,7 +96,8 @@ final class DesktopCursorPanel: NSPanel {
         untilMoved?(false)
         untilMoved = nil
         orderOut(nil)
-        if parked { selectCursor(.arrow) }
-        parked = false
+        if selectedBlank { selectCursor(.arrow) }
+        selectedBlank = false
+        ownsPoint = false
     }
 }
