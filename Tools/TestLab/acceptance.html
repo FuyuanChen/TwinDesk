@@ -57,7 +57,7 @@ details{margin:12px 0}summary{cursor:pointer;color:var(--soft)}
 <button data-file="home">主界面</button><button data-file="placement">摆放</button><button data-file="remember">确认</button><button data-file="triple" aria-pressed="true">三端</button><button data-file="devices">设备管理</button></div></div>
 </div>
 <div class="facts"><div><b>[[passed]] 组</b><small>自动检查通过</small></div><div><b>[[motions]]</b><small>模拟位移采样</small></div><div><b>[[switches]] 次</b><small>左右交替发送</small></div><div><b>[[cover]]%</b><small>测试构建行覆盖率</small></div></div>
-<div class="notice">验收范围　·　[[skipped]] 项跳过，[[pending]] 项需要真机。已完成本地打包，暂不具备付费上架条件。</div>
+<div class="notice">验收范围　·　[[run_type]]报告中 [[skipped]] 项跳过[[extra]]。[[pending]] 项仍需真机。已完成本地打包，暂不具备付费上架条件。</div>
 <section id="start">
 <h2>从两台开始</h2>
 <div class="cols">
@@ -73,10 +73,10 @@ details{margin:12px 0}summary{cursor:pointer;color:var(--soft)}
 <div class="links"><a href="reports/compare-034.html">0.3.4 标准报告 ↗</a><a href="reports/standard-100.html">1.0.0 标准报告 ↗</a><a href="reports/checks.txt">签名、沙盒与运行时检查 ↗</a><a href="reports/coverage.txt">逐文件覆盖率 ↗</a></div>
 <p class="note">测试构建的输入逻辑覆盖 [[input]]%，输出构造 [[output]]%，系统接管文件 [[captured]]%。启动入口及部分生产权限代码未编入检查。两种 Sanitizer 分开运行，使用内存接收端。沙盒验证只覆盖网络测试程序。</p></section>
 <section id="soak"><h2>持续连接与故障恢复</h2>
-<p>两个版本各运行一对独立进程。每轮经本机加密连接传递移动、按住按键及鼠标、返回，再验证全部释放。耗时包含进程通信和事件核对，不含真实 USB 或屏幕响应。</p>
+<p>两个版本各运行一对独立进程。按系统运行时间计时，电脑休眠的时间不计入 8 小时。每轮经本机加密连接传递移动、按住按键及鼠标、返回，再验证全部释放。耗时包含进程通信和事件核对，不含真实 USB 或屏幕响应。</p>
 [[soak]]
 <p class="note">1.0.0 另测双链路重连和独立断开，已检查 [[sessions]] 个端点的释放。旧版的故障组与持续连接组分别计分。</p>
-<p class="note">本次 1.0.0 跳过项　[[skipped_items]]。锁屏会阻止前台窗口命中，需解锁后重测。</p></section>
+<p class="note">本次 1.0.0 [[run_type]]报告中的跳过项　[[skipped_items]]。[[repeat_window]][[repeat_usb]]</p></section>
 <section><div class="line"><h2>真机验收清单</h2><span id="counter" class="tag" aria-live="polite"></span></div>
 <p>除 6 项真机检查，另列 1 项商店沙盒验证。选择仅在本页生效，可将记录下载到本地。请使用空白文稿和测试设备。</p>
 <div id="manual"></div><button id="save">导出本次验收记录</button>

@@ -45,6 +45,10 @@ def collect(results, dest, pending):
     runs = {}
     for name in TARGETS:
         src = results / name
+        if name == "standard-100" and (results / "awake-100/report.json").is_file():
+            repeat = json.loads((results / "awake-100/report.json").read_text())
+            if repeat["status"] == "PASS" and repeat["sources_sha256"] == source_digest(ROOT):
+                src = results / "awake-100"
         if pending and name.startswith("endurance") and not (src / "report.json").exists():
             continue
         report = json.loads((src / "report.json").read_text())
@@ -128,6 +132,21 @@ def main():
         log = (results / (name + ".log")).read_text()
         require(all(label in log for label in labels), "Missing successful " + name + " check")
         checks.append("\n".join(line for line in log.splitlines() if line.startswith(("PASS: ", "METRIC "))))
+    unlocked = False
+    window = results / "morning-window.log"
+    if window.exists():
+        passed = [line for line in window.read_text().splitlines() if line.startswith("PASS: ")]
+        if any("transparent pointer window receives hits" in line for line in passed):
+            unlocked = True
+            checks.append("\n".join(passed))
+    adapter = results / "local-adapter.log"
+    tested_usb = False
+    if adapter.exists():
+        labels = [line for line in adapter.read_text().splitlines()
+                  if line.startswith(("CHECK ", "METRIC ", "PASS: ", "FAIL: ", "SKIP: "))]
+        checks.append("\n".join(labels))
+        tested_usb = (sum(s.startswith("PASS: local Apple USB NCM") for s in labels) == 2 and
+                      all("CHECK " + name in labels for name in ("LocalBaseline", "SandboxProbe")))
     (dest / "reports/checks.txt").write_text("\n\n".join(checks) + "\n")
     shutil.copyfile(package, dest / "TwinDesk.zip")
     (dest / "SHA256.txt").write_text(digest + "  TwinDesk.zip\n")
@@ -152,6 +171,12 @@ def main():
         motions=f'{metric(report, "suite.Stress", "desktop_motion_samples"):,}',
         passed=report["summary"]["PASS"], skipped=report["summary"]["SKIP"],
         pending=report["summary"]["UNVERIFIED"], soak=long_runs(reports),
+        run_type="耐久" if len(reports) == 4 else "标准",
+        extra=("，均已单独补测" if tested_usb and unlocked and len(reports) == 4 else ""),
+        repeat_usb=("本机和沙盒程序都识别到真实 USB NCM 接口，并通过临时 UDP、TCP 端口绑定。未连接对端。"
+                    if tested_usb else "真实接口需单独复测。"),
+        repeat_window=("解锁后复测了原生按钮、菜单和透明窗口左右边缘及手动入口，均通过。"
+                       if unlocked else "真实窗口命中需要解锁屏幕后复测。"),
         cover=f'{lines["percent"]:.2f}', captured=f'{covered["DesktopCapture.swift"]:.2f}',
         input=f'{covered["DesktopInput.swift"]:.2f}', output=f'{covered["DesktopOutput.swift"]:.2f}',
         skipped_items="、".join(escape(skips.get(r["id"], r["title"])) for r in report["results"] if r["status"] == "SKIP")

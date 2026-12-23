@@ -21,6 +21,7 @@
 | --- | --- |
 | `bash Tools/check-runtime.sh` | 分开用 AddressSanitizer 和 ThreadSanitizer 运行三端回环及内存输入测试。 |
 | `bash Tools/check-coverage.sh build/test-lab/coverage --controls` | 用命令行 LLVM 合并测试覆盖率并生成 HTML 和 JSON。`--controls` 包含原生菜单和按钮，`--window` 另测解锁后的窗口命中。 |
+| `bash Tools/check-interface.sh` | 在普通和沙盒测试进程中枚举本机 Apple USB NCM 接口，用临时 UDP、TCP 端口验证单接口绑定。不监听、不发送消息或联系对端，无设备时返回 77。 |
 | `bash Tools/check-sandbox.sh` | 对单独的网络测试端作临时签名，启用 App Sandbox 和网络收发权限，再运行本机双链路。没有启动完整应用或安装系统输入过滤器。 |
 | `bash Tools/check-release.sh dist/TwinDesk.zip build/acceptance/baseline/dist/TwinDesk.zip` | 解压并校验当前包结构、版本、架构、签名。第二个路径可选，提供时还会对比两个版本的签名要求。 |
 | `mkdir -p build/screens && LAB_FLEET_PREVIEWS="$PWD/build/screens" bash Tests/Fleet/run.sh quick` | 从实际 AppKit 视图导出离屏界面示例，不导出任何含配对码的界面。 |
@@ -90,4 +91,6 @@ METRIC completed_rounds 12000 traces
 | `coverage/` | 运行 `bash Tools/check-coverage.sh build/acceptance/results/coverage --controls` |
 | `zip.log`、`sanitize.log`、`sandbox.log` | 分别重定向保存 `Tools/check-release.sh`、`Tools/check-runtime.sh` 和 `Tools/check-sandbox.sh` 的成功输出 |
 
-所有报告使用同一随机种子。运行 `/usr/bin/python3 -B Tools/TestLab/acceptance.py` 会核对源码摘要、版本、故障组、安装包签名和耐久时长，再生成 `build/acceptance/TwinDesk-1.0.0/index.html` 及 `TwinDesk-1.0.0-Review.zip`。添加 `--preview` 可在耐久报告尚未完成时预览标准组数据，不会生成交付压缩包。只分发应用时使用 `dist/TwinDesk.zip`。
+所有报告使用同一随机种子。若夜间锁屏，次日可将 `bash test-lab.sh standard --window on` 的复测报告保存到 `awake-100/`，将 `bash test.sh --window-hit-test` 和 `bash Tools/check-interface.sh` 的输出分别保存为 `morning-window.log` 与 `local-adapter.log`。验收工具会保留耐久报告原有的跳过项，将补测结果单列。
+
+运行 `/usr/bin/python3 -B Tools/TestLab/acceptance.py` 会核对源码摘要、版本、故障组、安装包签名和耐久时长，再生成 `build/acceptance/TwinDesk-1.0.0/index.html` 及 `TwinDesk-1.0.0-Review.zip`。添加 `--preview` 可在耐久报告尚未完成时预览标准组数据，不会生成交付压缩包。只分发应用时使用 `dist/TwinDesk.zip`。
