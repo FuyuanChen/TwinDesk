@@ -56,6 +56,7 @@ final class ControlWindow: NSWindow {
 final class DesktopCapture: NSObject, NSWindowDelegate {
     private let session: Session
     private let lease = DesktopCaptureLease()
+    private let capsLock = DesktopCapsLock()
     private var timer: Timer?
     private var moveTimer: Timer?
     private var running = false
@@ -147,7 +148,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     // Keep the last movement of a burst from waiting for the next regular
     // timer poll. Never schedule a high-frequency timer while at rest.
     private func forward(_ event: NSEvent) {
-        let frames = stream?.handle(event, now: ProcessInfo.processInfo.systemUptime) ?? []
+        let frames = stream?.handle(event, now: ProcessInfo.processInfo.systemUptime,
+                                    capsLock: capsLock.receive(event)) ?? []
         emit(frames)
         guard moveTimer == nil, stream?.movePending == true else { return }
         let t = Timer(fire: Date(timeIntervalSinceNow: DesktopStream.moveInterval),
@@ -175,15 +177,17 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if IsSecureEventInputEnabled() { return interrupted(.secureInput) }
         if let handoff {
             guard handoff.active else { return interrupted(DesktopHandoff.blocker ?? .disabled) }
-            if now >= nextPermissionCheck {
+            if now >= nextPermissionCheck || capsLock.pending {
                 nextPermissionCheck = now + 0.125
                 if let reason = DesktopHandoff.blocker { return interrupted(reason) }
             }
             guard handoff.checkCursor() else { return interrupted(.cursor) }
+            capsLock.tick()
             emit(stream?.flush(now: now) ?? [])
         } else if let window {
             if stream != nil {
                 guard window.isKeyWindow, NSApp.isActive else { return leave() }
+                capsLock.tick()
                 emit(stream?.flush(now: now) ?? [])
             } else if now > deadline {
                 leave()
@@ -303,7 +307,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                                doubleClickInterval: NSEvent.doubleClickInterval)
         changed(true)
         let flags = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
-        emit(stream?.begin(flags) ?? [])
+        emit(stream?.begin(capsLock.begin(flags)) ?? [])
     }
 
     private func emit(_ frames: [Frame]) {
@@ -323,6 +327,11 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         guard let screen = entryScreen else { return }
         entryScreen = nil
         let wasControlling = stream != nil
+        if wasControlling {
+            let restore = capsLock.pending && !IsSecureEventInputEnabled() &&
+                (handoff.map { $0.active && AXIsProcessTrusted() } ?? (NSApp.isActive && window?.isKeyWindow == true))
+            capsLock.end(allowRestore: restore)
+        }
         timer?.invalidate()
         timer = nil
         moveTimer?.invalidate()
@@ -335,10 +344,11 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         fraction = stream?.verticalFraction ?? fraction
+        let overflow = stream?.returnOverflow
         stream = nil
         if reposition && wasControlling && CGDisplayIsActive(screen.id) != 0 &&
            CGDisplayBounds(screen.id) == screen.bounds {
-            CGWarpMouseCursorPosition(screen.returnPoint(fraction: fraction, side: side))
+            CGWarpMouseCursorPosition(screen.returnPoint(fraction: fraction, side: side, overflow: overflow))
         }
         if detached { CGAssociateMouseAndMouseCursorPosition(1); detached = false }
         if hidden {
@@ -350,6 +360,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if wasControlling && notify {
             changed(false)
             session.send(.leave)
+            if capsLock.failed { activationFailed(.capsLock) }
         }
         watchEdge(returnedAt: wasControlling ? ProcessInfo.processInfo.systemUptime : nil)
     }

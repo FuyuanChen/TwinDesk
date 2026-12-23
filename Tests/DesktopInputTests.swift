@@ -16,6 +16,8 @@ struct DesktopInputTests {
         highRateMotion(.right)
         highRateMotion(.left)
         staleReturnPressure()
+        immediateReturn(.right)
+        immediateReturn(.left)
         keyboard()
         pointerModifiers()
         print("PASS: desktop protocol, edge switching, input ordering, shortcuts and return")
@@ -299,6 +301,84 @@ struct DesktopInputTests {
             precondition(stream.move(dx: sign * 11, dy: 0, now: 1.25) == [.leave])
         }
         print("PASS: old pressure at the return edge expires on both sides")
+    }
+
+    static func immediateReturn(_ side: DesktopSide) {
+        let towardA: CGFloat = side == .right ? -1 : 1
+        func fresh() -> DesktopStream {
+            var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side)
+            _ = s.begin([])
+            return s
+        }
+
+        // At 120 Hz the entire approach takes longer than 50 ms. Only the
+        // time between adjacent samples matters, including the final point.
+        for extra in 0...11 {
+            var s = fresh()
+            for i in 1...19 {
+                _ = s.move(dx: towardA, dy: 1, now: Double(i) / 120)
+                precondition(!s.closed)
+            }
+            precondition(s.move(dx: towardA * CGFloat(1 + extra), dy: 7, now: 20.0 / 120) == [.leave])
+            precondition(s.closed && s.verticalFraction == 476.0 / 900)
+            precondition(s.move(dx: towardA, dy: 3, now: 0.2).isEmpty && s.flush(now: 0.3).isEmpty)
+        }
+
+        // A pending move must neither defer the return nor leak out after it.
+        var s = fresh()
+        _ = s.move(dx: towardA * 8, dy: -2, now: 0.100)
+        precondition(s.move(dx: towardA * 7, dy: -3, now: 0.101).isEmpty && s.movePending)
+        precondition(s.move(dx: towardA * 5, dy: -4, now: 0.102) == [.leave])
+        precondition(s.closed && !s.movePending && s.flush(now: 0.2).isEmpty && s.verticalFraction == 441.0 / 900)
+
+        s = fresh()
+        _ = s.move(dx: towardA * 17, dy: 1, now: 0.100)
+        _ = s.move(dx: 0, dy: 3, now: 0.104)
+        precondition(s.move(dx: towardA * 3, dy: 2, now: 0.108) == [.leave])
+        precondition(s.returnOverflow == 0 && s.verticalFraction == 456.0 / 900)
+        let frame = CGRect(origin: .zero, size: size)
+        let screen = CaptureScreen(id: 1, frame: frame, bounds: frame)
+        let border: CGFloat = side == .left ? 0 : frame.maxX - 1
+        for (overflow, distance): (CGFloat, CGFloat) in [(0, 6), (17, 17), (600, 30)] {
+            let point = screen.returnPoint(fraction: s.verticalFraction, side: side, overflow: overflow)
+            precondition(point.x == border + towardA * distance && abs(point.y - 456) < 1e-6)
+        }
+
+        // A single sweep is enough from 24 points inside B. During the first
+        // 60 ms require eight points of actual travel into B before reversing.
+        for (depth, time, shouldLeave) in [(23, 0.100, false), (24, 0.100, true),
+                                           (27, 0.025, false), (28, 0.025, true)] {
+            s = fresh()
+            _ = s.move(dx: -towardA * CGFloat(depth - 20), dy: 0, now: 0.010)
+            let frames = s.move(dx: towardA * CGFloat(depth), dy: 0, now: time)
+            precondition(s.closed == shouldLeave && (frames == [.leave]) == shouldLeave)
+        }
+
+        // Start a new approach after a pause. Six points and 50 ms are
+        // inclusive limits, and a nudge starting closer must not cause exit.
+        for (distance, gap, shouldLeave) in [(6, 0.050, true), (5, 0.050, false), (6, 0.051, false)] {
+            s = fresh()
+            _ = s.move(dx: towardA * CGFloat(20 - distance), dy: 0, now: 0.010)
+            _ = s.move(dx: towardA, dy: 0, now: 0.075)
+            let frames = s.move(dx: towardA * CGFloat(distance - 1), dy: 0, now: 0.075 + gap)
+            precondition(s.closed == shouldLeave && (frames == [.leave]) == shouldLeave)
+        }
+
+        s = fresh()
+        _ = s.move(dx: towardA * 10, dy: 0, now: 0.100)
+        _ = s.move(dx: -towardA, dy: 0, now: 0.110)
+        _ = s.move(dx: towardA * 11, dy: 0, now: 0.120)
+        precondition(!s.closed, "A reversal must cancel the previous approach")
+
+        for dragging in [false, true] {
+            s = fresh()
+            _ = s.move(dx: towardA * 10, dy: 0, now: 0.100)
+            _ = s.handle(mouse(.leftMouseDown), now: 0.105)
+            if !dragging { _ = s.handle(mouse(.leftMouseUp), now: 0.110) }
+            _ = s.move(dx: towardA * (dragging ? 40 : 10), dy: 0, now: 0.120)
+            precondition(!s.closed, "A click or drag must cancel the previous approach")
+        }
+        print("PASS: \(side), immediate B-to-A return, same-event height and interrupted approaches")
     }
 
     static func keyboard() {

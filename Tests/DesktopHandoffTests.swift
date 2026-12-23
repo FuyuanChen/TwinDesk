@@ -42,7 +42,7 @@ struct DesktopHandoffTests {
                 let frames = stream.handle(input, now: now)
                 if frames.contains(.leave) {
                     transfer?.stop()
-                    local = screen.returnPoint(fraction: stream.verticalFraction, side: side)
+                    local = screen.returnPoint(fraction: stream.verticalFraction, side: side, overflow: stream.returnOverflow)
                 } else { send(frames) }
             }
 
@@ -70,7 +70,8 @@ struct DesktopHandoffTests {
 
             now += 0.1
             transfer.forward(motion(.mouseMoved, at: .zero, dx: side == .left ? 40 : -40, dy: 0))
-            let returned = screen.returnPoint(fraction: 520.0 / 900, side: side)
+            let returned = screen.returnPoint(fraction: 520.0 / 900, side: side, overflow: 20)
+            precondition(stream.returnOverflow == 20 && returned.x == (side == .left ? -1580 : -21))
             precondition(stream.closed && local == returned && warps == 204)
             transfer.stop()
             transfer.forward(motion(.mouseMoved, at: .zero, dy: 50))
@@ -102,7 +103,107 @@ struct DesktopHandoffTests {
         print("PASS: manual entry, missing positions, wrong screen and refused or ineffective cursor corrections")
     }
 
+    static func testCapsLock() {
+        func key(_ type: NSEvent.EventType, _ code: Int, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: UInt16(code))!
+        }
+        let on = key(.flagsChanged, kVK_CapsLock, .capsLock)
+        let off = key(.flagsChanged, kVK_CapsLock, [])
+        for initial in [false, true] {
+            var hardware = initial
+            var writes = [Bool]()
+            let caps = DesktopCapsLock(read: { hardware }, write: { value in
+                writes.append(value)
+                hardware = value
+                return true
+            })
+            var stream = DesktopStream(size: CGSize(width: 1600, height: 900), verticalFraction: 0.5, now: 0)
+            var events = [CGEvent]()
+            let sink = DesktopOutput { events.append($0) }
+            func send(_ frames: [Frame]) {
+                for frame in frames {
+                    guard case .desktop(let input) = Frame(frame.data) else { fatalError("bad frame") }
+                    precondition(sink.apply(input))
+                }
+            }
+            func sendEvent(_ event: NSEvent) {
+                send(stream.handle(event, now: 1, capsLock: caps.receive(event)))
+            }
+            let original: NSEvent.ModifierFlags = initial ? .capsLock : []
+            send(stream.begin(caps.begin(original)))
+            sendEvent(initial ? on : off) // No lock change, e.g. a short input-source tap.
+            precondition(caps.remote == initial && !caps.pending)
+            hardware.toggle()
+            sendEvent(initial ? off : on)
+            sendEvent(initial ? off : on) // Duplicate before the timer.
+            precondition(caps.remote != initial && writes.isEmpty)
+            caps.tick()
+            precondition(hardware == initial && writes == [initial])
+            sendEvent(initial ? on : off) // Restoration echo.
+            caps.tick()
+            precondition(!caps.pending && caps.remote != initial)
+            let click = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: original,
+                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            sendEvent(click)
+            precondition(events.last!.flags.contains(.maskAlphaShift) != initial)
+            sendEvent(key(.keyDown, kVK_ANSI_A, original))
+            precondition(events.last!.type == .keyDown && events.last!.flags.contains(.maskAlphaShift) != initial)
+            sendEvent(key(.keyUp, kVK_ANSI_A, original))
+            sendEvent(key(.flagsChanged, kVK_Shift, original.union(.shift)))
+            precondition(events.last!.flags.contains(.maskShift) && events.last!.flags.contains(.maskAlphaShift) != initial)
+            sink.releaseAll()
+            caps.end(allowRestore: true)
+            precondition(!caps.failed && hardware == initial && writes.count == 1)
+            precondition(caps.begin(original).contains(.capsLock) != initial)
+            let other = DesktopCapsLock(read: { initial }, write: { _ in fatalError("unexpected write") })
+            precondition(other.begin(original).contains(.capsLock) == initial)
+            hardware.toggle()
+            precondition(caps.receive(initial ? off : on) == initial)
+            caps.end(allowRestore: true) // Esc before the next timer tick.
+            caps.tick()
+            precondition(!caps.failed && hardware == initial && writes == [initial, initial])
+        }
+        print("PASS: independent per-receiver Caps Lock, restoration echo, case on B, immediate Esc and re-entry")
+
+        var writes = 0
+        var local = false
+        let caps = DesktopCapsLock(read: { local }, write: { _ in writes += 1; return true })
+        _ = caps.begin([])
+        precondition(caps.receive(on) && !caps.receive(off)) // Two real toggles before a write.
+        caps.tick()
+        precondition(!caps.pending && writes == 0)
+        precondition(caps.receive(on))
+        caps.tick() // The second physical press reached the driver before the event tap.
+        precondition(!caps.receive(off) && writes == 0)
+        local = true
+        _ = caps.receive(on)
+        for _ in 0..<12 { caps.tick() }
+        precondition(caps.failed && writes == 2) // Device ignored a successful write.
+        caps.end(allowRestore: true)
+        _ = caps.begin(.capsLock)
+        local = false
+        _ = caps.receive(off)
+        caps.end(allowRestore: false)
+        _ = caps.receive(on)
+        caps.tick()
+        precondition(writes == 2 && !caps.pending)
+        let missing = DesktopCapsLock(read: { nil }, write: { _ in fatalError("unknown original") })
+        _ = missing.begin([])
+        precondition(missing.receive(on) && missing.failed)
+        missing.end(allowRestore: true)
+        let denied = DesktopCapsLock(read: { local }, write: { _ in false })
+        _ = denied.begin([])
+        local = true
+        _ = denied.receive(on)
+        denied.tick()
+        precondition(denied.failed && !denied.pending)
+        print("PASS: fast double toggle, unknown lock, refusal, bounded verification and cancellation before losing control")
+    }
+
     static func main() {
+        testCapsLock()
         testCursorAnchor()
         let a = DesktopCaptureLease(), b = DesktopCaptureLease()
         precondition(!a.acquire(background: false, foreground: false))

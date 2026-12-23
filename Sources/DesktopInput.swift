@@ -29,10 +29,12 @@ struct CaptureScreen: Equatable {
         min(1, max(0, (frame.maxY - p.y) / max(1, frame.height - 1)))
     }
 
-    func returnPoint(fraction: CGFloat, side: DesktopSide) -> CGPoint {
-        // Leave room to move in either direction after returning.
-        let inset = min(14, bounds.width / 2)
-        return CGPoint(x: side == .left ? bounds.minX + inset : bounds.maxX - inset,
+    func returnPoint(fraction: CGFloat, side: DesktopSide, overflow: CGFloat? = nil) -> CGPoint {
+        // Continue a sweep onto A. Leave enough room for a fresh approach,
+        // but stay below the distance that would re-arm the edge immediately.
+        let defaultInset: CGFloat = side == .left ? 14 : 13
+        let inset = min(overflow.map { min(30, max(6, $0)) } ?? defaultInset, (bounds.width - 1) / 2)
+        return CGPoint(x: side == .left ? bounds.minX + inset : bounds.maxX - 1 - inset,
                        y: bounds.minY + min(1, max(0, fraction)) * (bounds.height - 1))
     }
 }
@@ -68,7 +70,7 @@ struct DesktopEdge {
         let start = earlier
         earlier = prior
         previous = (screen.id, distance, now)
-        // Returning warps the local cursor 13–14 points inside the edge.
+        // Returning places the local cursor a few points inside the edge.
         // Resist the immediate rebound, then accept short deliberate retries.
         // An application switch may delay the timer. The previous point
         // may be the last inner sample before the cursor reaches the edge.
@@ -132,6 +134,9 @@ struct DesktopStream {
     private var y: CGFloat
     private let entryTime: TimeInterval
     private var firstMotion = true
+    private var movedIntoB = false
+    private var approach: (start: CGFloat, time: TimeInterval)?
+    private(set) var returnOverflow: CGFloat?
     private var returnOvershoot: CGFloat = 0
     private var lastReturnPush: TimeInterval = -.infinity
     private var buttons = Set<UInt8>()
@@ -183,16 +188,33 @@ struct DesktopStream {
         // single stale sample take us straight back to A.
         let initial = firstMotion
         firstMotion = false
+        let distance = side == .left ? size.width - 1 - x : x
+        let towardA = side == .left ? dx : -dx
         let nextX = x + dx
-        let beyondReturnEdge = side == .left ? nextX - (size.width - 1) : -nextX
+        let beyondReturnEdge = towardA - distance
         if initial && buttons.isEmpty && beyondReturnEdge > 12 { return [] }
         x = min(size.width - 1, max(0, nextX))
         y = min(size.height - 1, max(0, y + dy))
-        // Store pressure past the edge separately. Inward motion must
-        // immediately move the pointer, even after pressing against the edge.
-        if beyondReturnEdge > 0 && buttons.isEmpty && now - entryTime >= 0.060 && !initial {
-            // Old pressure from reaching a menu or scroll bar must not turn a
-            // later one-point nudge into a return to the controlling display.
+        if (side == .left ? size.width - 1 - x : x) >= 28 { movedIntoB = true }
+        let canReturn = !initial && buttons.isEmpty && (movedIntoB || now - entryTime >= 0.060)
+        // A continuous sweep should cross on the same sample that reaches
+        // the edge. An isolated nudge while aiming at a scrollbar should not.
+        if towardA > 0 && buttons.isEmpty && distance > 0 {
+            let prior = approach.flatMap { now >= $0.time && now - $0.time <= 0.050 ? $0.start : nil }
+            approach = (prior ?? distance, now)
+            if canReturn && beyondReturnEdge >= 0 && (distance >= 24 || (prior ?? 0) >= 6) {
+                returnOverflow = beyondReturnEdge
+                closed = true
+                return [.leave]
+            }
+        } else if towardA < 0 || !buttons.isEmpty || distance <= 0 {
+            // A diagonal sweep can contain vertical-only samples. They
+            // neither cancel the approach nor extend its 50 ms lifetime.
+            approach = nil
+        }
+        // Keep the deliberate push fallback for an ambiguous start right
+        // at the edge, including after a drag or initial bounce protection.
+        if beyondReturnEdge > 0 && canReturn {
             if now - lastReturnPush > 0.20 || now < lastReturnPush { returnOvershoot = 0 }
             lastReturnPush = now
             returnOvershoot += beyondReturnEdge
@@ -200,6 +222,7 @@ struct DesktopStream {
             returnOvershoot = 0
         }
         if returnOvershoot >= 12 {
+            returnOverflow = beyondReturnEdge
             closed = true
             return [.leave]
         }
@@ -207,11 +230,15 @@ struct DesktopStream {
         return now >= lastSent + Self.moveInterval ? flush(now: now) : []
     }
 
-    mutating func handle(_ e: NSEvent, now: TimeInterval) -> [Frame] {
+    mutating func handle(_ e: NSEvent, now: TimeInterval, capsLock: Bool? = nil) -> [Frame] {
         guard !closed else { return [] }
+        var flags = e.modifierFlags.desktopBits
+        if let capsLock {
+            let bit = NSEvent.ModifierFlags.capsLock.desktopBits
+            flags = capsLock ? flags | bit : flags & ~bit
+        }
         switch e.type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            let flags = e.modifierFlags.desktopBits
             if flags == modifiers { return move(dx: e.deltaX, dy: e.deltaY, now: now) }
             var frames = flush(now: now)
             syncModifiers(flags, into: &frames)
@@ -232,8 +259,9 @@ struct DesktopStream {
             guard down ? buttons.insert(id).inserted : buttons.remove(id) != nil else { break }
             // Mouse events can be the first indication of a missed modifier
             // transition. Flush older moves before changing their flags.
-            syncModifiers(e.modifierFlags.desktopBits, into: &frames)
+            syncModifiers(flags, into: &frames)
             returnOvershoot = 0
+            approach = nil
             // A's pointer is stationary. Compare B's coordinates so a quick
             // click in a different target does not become a double click.
             var count: UInt8 = 1
@@ -247,7 +275,7 @@ struct DesktopStream {
             if down { click = (id, x, y, now, count) }
             frames.append(.desktop(.button(id, down, count)))
         case .scrollWheel:
-            syncModifiers(e.modifierFlags.desktopBits, into: &frames)
+            syncModifiers(flags, into: &frames)
             let scale: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
             scrollX += e.scrollingDeltaX * scale
             scrollY += e.scrollingDeltaY * scale
@@ -259,7 +287,7 @@ struct DesktopStream {
             let v = pixels(&scrollY), h = pixels(&scrollX)
             if v != 0 || h != 0 { frames.append(.desktop(.scroll(v, h))) }
         case .flagsChanged:
-            syncModifiers(e.modifierFlags.desktopBits, into: &frames)
+            syncModifiers(flags, into: &frames)
         case .keyDown, .keyUp:
             let key = e.keyCode
             guard key < 127, !(54...63).contains(key) else { break }
@@ -268,7 +296,7 @@ struct DesktopStream {
             if (!down || e.isARepeat) && keyDownModifiers[key] == nil { break }
             // A shortcut can arrive without a preceding flagsChanged event.
             // Send the modifier transition before its associated key.
-            syncModifiers(e.modifierFlags.desktopBits, into: &frames)
+            syncModifiers(flags, into: &frames)
             if down {
                 if e.isARepeat {
                     guard keyDownModifiers[key] != nil else { break }

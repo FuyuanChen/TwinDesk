@@ -68,7 +68,7 @@ final class DesktopCursorAnchor {
 /// the edge. It owns no input history. Returning to A invalidates the port.
 final class DesktopHandoff {
     enum Failure: Equatable {
-        case permission, secureInput, filter, cursor, timeout, disabled, foreground
+        case permission, secureInput, filter, cursor, capsLock, timeout, disabled, foreground
 
         var label: String {
             switch self {
@@ -76,6 +76,7 @@ final class DesktopHandoff {
             case .secureInput: return "安全输入"
             case .filter: return "接管失败"
             case .cursor: return "指针未固定"
+            case .capsLock: return "检查大小写"
             case .timeout: return "响应超时"
             case .disabled: return "系统暂停"
             case .foreground: return "后台未开"
@@ -87,6 +88,7 @@ final class DesktopHandoff {
             case .secureInput: return "A 正在使用安全输入。请离开密码输入框，再从屏幕内侧移向边缘。"
             case .filter: return "A 无法接管完整的键鼠输入。请检查辅助功能授权，必要时重新打开应用。"
             case .cursor: return "无法固定 A 的指针，已停止转发。请检查辅助功能授权和显示器连接后重试。"
+            case .capsLock: return "未能确认 A 的大小写锁定已恢复，请在 A 检查 Caps Lock。"
             case .timeout: return "A 的键鼠响应超时，已交还本机。请将指针向内移动一小段再试。"
             case .disabled: return "系统已暂停键鼠转发，控制权在 A。请确认系统状态后重新移向边缘。"
             case .foreground: return "未能激活控制窗口。请让 TwinDesk 保持在前台后重试，或开启「后台与快捷键」。"

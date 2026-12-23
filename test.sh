@@ -20,7 +20,7 @@ compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"
 compile Sources/Model.swift Tests/ModelTests.swift -o "$d/model"
 compile Sources/Model.swift Sources/DesktopInput.swift Tests/DesktopInputTests.swift -o "$d/input"
 compile Sources/Model.swift Sources/DesktopOutput.swift Tests/DesktopOutputTests.swift -o "$d/output"
-compile Sources/Model.swift Sources/DesktopInput.swift Sources/DesktopOutput.swift Sources/DesktopHandoff.swift \
+compile Sources/Model.swift Sources/DesktopInput.swift Sources/DesktopOutput.swift Sources/DesktopHandoff.swift Sources/DesktopCapsLock.swift \
     Tests/DesktopHandoffTests.swift -o "$d/handoff"
 "$d/usb"
 "$d/model"
