@@ -3,6 +3,14 @@
 import AppKit
 
 @main struct M240Continuity {
+    // Preserve the historical stdout format. A sidecar gives the comparison
+    // script aligned rows even if different reports produce wire frames.
+    static func saveMetrics(_ data: Data) throws {
+        let args = CommandLine.arguments
+        guard args.count == 4, args[2] == "--metrics" else { return }
+        try data.write(to: URL(fileURLWithPath: args[3]), options: .withoutOverwriting)
+    }
+
     static func entry(_ landing: M240Travel.Landing, height: CGFloat) -> DesktopEntry {
         #if ORDERED_CORNERS
         return landing.entry(forHeight: height)
@@ -15,7 +23,7 @@ import AppKit
     // Independent from the short entry/return test. Compare the wire stream
     // and gain at every report on uninterrupted strokes, including reversals,
     // fast and slow motion, and both cold and calibrated speed curves.
-    static func continuous() {
+    static func continuous() throws {
         var seed: UInt64 = 11426003
         func next(_ n: Int) -> Int {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
@@ -28,7 +36,7 @@ import AppKit
             learned.observe(speed: 2000, gain: 2)
         }
         precondition(learned.learned == 3)
-        var wire = Data()
+        var wire = Data(), metrics = Data()
         for run in 0..<4096 {
             let sign = run.isMultiple(of: 2) ? -1 : 1
             let size = CGSize(width: 1440, height: 901)
@@ -38,33 +46,67 @@ import AppKit
             var s = DesktopStream(size: size, verticalFraction: 0.5, now: base, side: side,
                                   entry: .edge(overflow: 12, remainingY: 0, gain: scale))
             s.followSpeed(run % 4 < 2 ? M240SpeedProfile() : learned)
-            for f in s.begin([]) { wire.append(f.data) }
-            var tm = base
+            var x: CGFloat = sign < 0 ? 1427 : 12, y: CGFloat = 450
+            func position() -> Frame { .desktop(.move(UInt16(x.rounded()), UInt16(y.rounded()))) }
+            let initial = s.begin([])
+            precondition(initial == [position()])
+            wire.append(initial[0].data)
+            var batch = s, last = initial[0], batchLast = last
+            var tm = base, delivery = base
             for i in 0..<128 {
                 tm += Double(1 + next(17)) / 1000
                 let dx = i < 48 ? 4 + next(4) : next(6) - 2
-                let frames = s.handleM240(dx: sign * dx, dy: next(25) - 12,
+                let dy = next(25) - 12
+                let frames = s.handleM240(dx: sign * dx, dy: dy,
                                           buttons: 0, wheel: 0, now: tm, sampledAt: tm)
-                precondition(!s.closed)
-                withUnsafeBytes(of: Double(s.gain).bitPattern.littleEndian) { wire.append(contentsOf: $0) }
+                // Deliver eight samples together, preserving the sensor times.
+                // Seven intervals of at most 17 ms fit in the 120 ms delay.
+                if i % 8 == 0 { delivery = tm + 0.120 }
+                let queued = batch.handleM240(dx: sign * dx, dy: dy, buttons: 0, wheel: 0,
+                                              now: delivery, sampledAt: tm)
+                precondition(!s.closed && !batch.closed && (0.5...2.5).contains(s.gain) && s.gain == batch.gain)
+                x = min(1439, max(0, x + CGFloat(sign * dx) * s.gain))
+                y = min(900, max(0, y + CGFloat(dy) * s.gain))
+                let point = position()
+                precondition(frames.isEmpty || frames == [point])
+                precondition(queued.isEmpty || queued == [point])
+                last = frames.last ?? last
+                batchLast = queued.last ?? batchLast
+                precondition(s.movePending || last == point)
+                if i % 8 == 7 {
+                    batchLast = batch.flush(now: delivery).last ?? batchLast
+                    precondition(!batch.movePending && batchLast == point)
+                }
+                withUnsafeBytes(of: Double(s.gain).bitPattern.littleEndian) {
+                    wire.append(contentsOf: $0)
+                    metrics.append(contentsOf: $0)
+                }
+                metrics.append(point.data)
                 wire.append(UInt8(frames.count))
                 for f in frames { wire.append(f.data) }
             }
-            for f in s.flush(now: tm + 0.004) { wire.append(f.data) }
+            for f in s.flush(now: tm + 0.004) { wire.append(f.data); last = f }
+            precondition(!s.movePending && last == position() && last == batchLast)
             let end = s.handleM240(dx: -sign * 2047, dy: 7, buttons: 0, wheel: 0, now: tm + 0.008)
-            precondition(s.closed && end == [.leave])
+            let delayed = batch.handleM240(dx: -sign * 2047, dy: 7, buttons: 0, wheel: 0,
+                                           now: delivery + 0.008, sampledAt: tm + 0.008)
+            precondition(s.closed && batch.closed && end == [.leave] && delayed == end)
+            precondition(batch.gain == s.gain && batch.returnOverflow == s.returnOverflow &&
+                         batch.verticalFraction == s.verticalFraction && batch.edgeFrame == s.edgeFrame)
             if let f = s.edgeFrame { wire.append(f.data) }
             for n in [s.returnOverflow!, s.verticalFraction, s.gain] {
                 withUnsafeBytes(of: Double(n).bitPattern.littleEndian) { wire.append(contentsOf: $0) }
             }
         }
+        try saveMetrics(metrics)
         FileHandle.standardOutput.write(wire)
     }
     #endif
 
     // Exercise wire serialization and the receiver's Quartz event builder.
     // The injected sink never posts to the WindowServer.
-    static func fineMotion() {
+    static func fineMotion() throws {
+        var metrics = Data()
         let rect = CGRect(x: 0, y: 0, width: 1920, height: 1081)
         let screen = CaptureScreen(id: 1, frame: rect, bounds: rect)
         for points in [5, 10, 15, 20, 25] {
@@ -107,6 +149,7 @@ import AppKit
             let end = x, delivered = updates
             for i in 1...120 { transmit(s.flush(now: 1.1 + Double(i) * 0.01)) }
             precondition(end == x && delivered == updates)
+            metrics.append(contentsOf: steps.map { UInt8($0) })
             let steady = steps.suffix(100)
             #if ADAPTIVE
             precondition(steady.allSatisfy { $0 == 1 })
@@ -116,13 +159,14 @@ import AppKit
             print("gain", landing.gain, "first 100", steps.prefix(100).reduce(0, +), "steady 100",
                   steady.reduce(0, +), "steps", steady.min()!, steady.max()!, "total", start - end)
         }
+        try saveMetrics(metrics)
     }
 
-    static func main() {
+    static func main() throws {
         #if ADAPTIVE
-        if CommandLine.arguments.contains("--continuous") { return continuous() }
+        if CommandLine.arguments.contains("--continuous") { return try continuous() }
         #endif
-        if CommandLine.arguments.contains("--fine") { return fineMotion() }
+        if CommandLine.arguments.contains("--fine") { return try fineMotion() }
         var seed: UInt64 = 0x112_24
         func next(_ n: Int) -> Int {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
