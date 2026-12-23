@@ -152,6 +152,7 @@ final class M240Worker {
     private var serial: UInt32?
     private var silence = M240Silence()
     private var samples = [(M240Report, Double)]()
+    private var sharedEpoch: UInt32 = 0
     private var pushDirection = 0
     private let parent = getppid()
     private var lastPing = ProcessInfo.processInfo.systemUptime
@@ -190,17 +191,24 @@ final class M240Worker {
         if serial != nil { _ = mouse?.close() }
         exit(code)
     }
-    private func prepare() {
+    private func prepare(after release: UInt32 = 0) {
         guard M240Hardware.access == "granted" else { finish(77) }
         let targets = M240Hardware.targets()
         guard targets.count == 1, let id = targets.first, let m = M240Device(id: id) else { finish(77) }
         mouse = m
         approach = M240Approach()
         samples.removeAll(keepingCapacity: true)
+        sharedEpoch = release
+        let openedAt = now
+        var inwardSince: Double?
+        var inwardCounts = 0
         activity = M240Activity(id: id, moved: { [weak self] frame, stamp in
-            guard let self, self.serial == nil else { return }
-            let observed = stamp == 0 ? self.now : stamp
-            let age = self.now - observed
+            guard let self, !self.stopping, self.serial == nil, self.sharedEpoch == release else { return }
+            let current = self.now
+            let observed = stamp == 0 ? current : stamp
+            // Even a recent report may predate the new shared listener.
+            guard observed >= openedAt else { return }
+            let age = current - observed
             guard age >= 0 && age <= 0.10, frame.buttons == 0 else {
                 self.samples.removeAll(keepingCapacity: true)
                 self.approach = M240Approach()
@@ -208,14 +216,28 @@ final class M240Worker {
             }
             guard frame.dx != 0 || frame.dy != 0 else { return }
             self.approach.observe(dx: frame.dx, now: observed)
-            if stamp == 0 { self.samples.removeAll(keepingCapacity: true); return }
-            self.samples.append((M240Report(dx: frame.dx, dy: frame.dy, buttons: 0, wheel: 0), stamp))
-            while self.samples.count > 32 || stamp - self.samples[0].1 > 0.1 { self.samples.removeFirst() }
-            if self.pushDirection != 0 && frame.dx != 0 {
-                let direction = self.pushDirection
-                self.pushDirection = 0
-                if frame.dx * direction > 0 { self.link.send(M240Packet(.push)) }
+            if stamp == 0 {
+                // A fresh callback can attest direction without a device
+                // clock, but it cannot justify reconstructing displacement.
+                self.samples.removeAll(keepingCapacity: true)
+            } else {
+                self.samples.append((M240Report(dx: frame.dx, dy: frame.dy, buttons: 0, wheel: 0), stamp))
+                while self.samples.count > 32 || stamp - self.samples[0].1 > 0.1 { self.samples.removeFirst() }
             }
+            guard self.pushDirection != 0, frame.dx != 0 else { return }
+            // A very short reversal may happen entirely between two polls.
+            // Keep a small inward nudge armed only for the fast-stroke window.
+            // A longer move is a new approach owned by the normal watcher.
+            let outward = frame.dx * self.pushDirection
+            if let inwardSince, observed - inwardSince > 0.020 { self.pushDirection = 0; return }
+            inwardCounts -= outward
+            if inwardCounts > 4 { self.pushDirection = 0; return }
+            if inwardCounts > 0 {
+                if inwardSince == nil { inwardSince = observed }
+                return
+            }
+            self.pushDirection = 0
+            self.link.send(M240Packet(.push, release, stamp: observed))
         }, lost: { [weak self] in self?.lost() })
         guard activity != nil else { finish(77) }
     }
@@ -296,7 +318,7 @@ final class M240Worker {
         guard link.send(M240Packet(expired ? .expired : .released, id)) else { finish(1) }
         // Rebuild shared listening only after closing the exclusive handle.
         // The separate ready message lets A restore the pointer immediately.
-        prepare()
+        prepare(after: id)
         pushDirection = direction
         guard link.send(M240Packet(.ready, id)) else { finish(1) }
     }

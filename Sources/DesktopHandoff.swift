@@ -232,13 +232,21 @@ final class DesktopHandoff {
     ]
     private static let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
 
+    // Match the same physical key as the registered hot key. Caps Lock and
+    // device-specific flags are not shortcuts. Extra Shift or Fn is different.
+    static func emergencyKey(code: Int64, flags: CGEventFlags) -> Bool {
+        guard code == kVK_ANSI_Period else { return false }
+        let modifiers = NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue))
+        return modifiers.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock) == [.control, .option, .command]
+    }
+
     static func route(_ type: CGEventType, code: Int64, flags: CGEventFlags, secure: Bool) -> Route {
         if type == .tapDisabledByTimeout { return .unavailable(.timeout) }
         if type == .tapDisabledByUserInput { return .unavailable(.disabled) }
         if secure { return .unavailable(.secureInput) }
         guard types.contains(type) else { return .system }
         if type == .keyDown {
-            if code == kVK_ANSI_Period && flags.contains([.maskCommand, .maskControl, .maskAlternate]) {
+            if emergencyKey(code: code, flags: flags) {
                 return .disconnect
             }
             // Leave lock screen and Force Quit to macOS on A.

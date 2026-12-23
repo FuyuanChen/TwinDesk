@@ -13,11 +13,44 @@ enum M240Hardware {
     static var ids: [UInt64] = [7]
     static func targets() -> [UInt64] { ids }
     static var fixture: String { ProcessInfo.processInfo.environment["M240_FIXTURE"] ?? "motion" }
+
+    enum Reentry: String, CaseIterable {
+        case cancelled, clipped, halfPoint, unstamped, nudge, incompleteNudge, longInward
+        case orderedTail, inside, idle, vertical, inward, pressed, previous, localSeam
+    }
+    static var exclusiveTime = 0.0
+    static var reentry: (mode: Reentry, sign: Int)? {
+        let parts = fixture.split(separator: ".")
+        guard parts.count == 2, let mode = Reentry(rawValue: String(parts[1])) else { return nil }
+        return (mode, parts[0] == "left" ? -1 : 1)
+    }
 }
 
 final class M240Activity {
     init?(id: UInt64, moved: @escaping (M240Report, Double) -> Void, lost: @escaping () -> Void) {
         guard id == 7 else { return nil }
+        if let (mode, sign) = M240Hardware.reentry {
+            if M240Hardware.rounds == 0 {
+                moved(M240Report(dx: sign * 10, dy: 0, buttons: 0, wheel: 0), ProcessInfo.processInfo.systemUptime)
+            } else if M240Hardware.rounds == 1 && mode != .idle {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.006) {
+                    if mode == .nudge || mode == .incompleteNudge || mode == .longInward {
+                        let inward = mode == .longInward ? 10 : mode == .incompleteNudge ? 2 : 1
+                        for value in [-inward, mode == .longInward ? 10 : 1] {
+                            moved(M240Report(dx: value * sign, dy: 0, buttons: 0, wheel: 0),
+                                  ProcessInfo.processInfo.systemUptime)
+                        }
+                        return
+                    }
+                    let dx = mode == .vertical ? 0 : sign * (mode == .inward ? -10 : 10)
+                    let frame = M240Report(dx: dx, dy: mode == .vertical ? 7 : 0,
+                                           buttons: mode == .pressed ? 1 : 0, wheel: 0)
+                    let stamp = mode == .previous ? M240Hardware.exclusiveTime : ProcessInfo.processInfo.systemUptime
+                    moved(frame, mode == .unstamped ? 0 : stamp)
+                }
+            }
+            return
+        }
         let sign = ["left", "tenLeft"].contains(M240Hardware.fixture) ? -1 : 1
         func approach() {
             let travel = ["left", "right", "tail", "tailInputs"].contains(M240Hardware.fixture)
@@ -45,6 +78,29 @@ final class M240Device {
         if mode == "stuckOpen" { signal(SIGTERM, SIG_IGN); raise(SIGSTOP) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.006) { [weak self] in
             guard self?.valid == true else { return }
+            if let (scenario, sign) = M240Hardware.reentry {
+                guard M240Hardware.rounds == 1 else { return }
+                // Start 8 pt into B, approach to 2. Test clock validity
+                // independently of the release tail on exact returns.
+                M240Hardware.exclusiveTime = ProcessInfo.processInfo.systemUptime
+                onReport(M240Report(dx: -sign * 6, dy: 0, buttons: 0, wheel: 0))
+                if scenario == .unstamped || scenario == .previous {
+                    onReport(M240Report(dx: -sign * 2, dy: 0, buttons: 0, wheel: 0))
+                    return
+                }
+                // Cross by 1. The next report is already in flight
+                // while A requests release.
+                onReport(M240Report(dx: -sign * 3, dy: 0, buttons: 0, wheel: 0))
+                if scenario == .orderedTail {
+                    // A starts 1 pt inside. Clip to 0 first, then move
+                    // 2 pt inward. Applying the net delta would leave 0.
+                    onReport(M240Report(dx: sign * 3, dy: 0, buttons: 0, wheel: 0))
+                    onReport(M240Report(dx: -sign * 2, dy: 0, buttons: 0, wheel: 0))
+                } else if scenario != .inside {
+                    onReport(M240Report(dx: sign * (scenario == .clipped ? 2 : 1), dy: 0, buttons: 0, wheel: 0))
+                }
+                return
+            }
             switch mode {
             case "delayed":
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5.25) { [weak self] in

@@ -27,8 +27,10 @@ final class M240Controller {
     private var lastButtons: UInt8 = 0
     private(set) var approach = [M240Packet]()
     private(set) var suppressedTail = 0
-    var clippedPush: (() -> Void)?
+    private var clippedPush: (() -> Void)?
     var landingStatus: String?
+    var metrics: M240Metrics?
+    private(set) var expired = false
     static let preferenceChanged = Notification.Name("TwinDeskM240PreferenceChanged")
     var waitingLocally: Bool { requireExclusive && !isReady }
     private var lastResponse = 0.0
@@ -55,6 +57,7 @@ final class M240Controller {
             if !newValue {
                 lastAttempt = nil
                 landingStatus = nil
+                metrics = nil
                 requireExclusive = false
                 retryDelay = 0.25
             }
@@ -154,18 +157,26 @@ final class M240Controller {
         guard socket.send(M240Packet(.start)) else { return fail() }
     }
 
+    func onClippedPush(_ callback: @escaping () -> Void) {
+        // Never arm a failed release. The synchronous release has just
+        // completed on this queue and the ready reply is still pending.
+        if rearming { clippedPush = callback }
+    }
+
     private func handle(_ packet: M240Packet) {
         lastResponse = now
         switch packet.op {
         case .ready:
             guard !active, packet.serial == (rearming ? serial : 0) else { return fail() }
+            if rearming { metrics?.ready(now: lastResponse) }
             rearming = false
             ready = true
             status = "M240 B 已就绪 · 等待跨屏"
         case .push:
+            guard packet.serial == serial else { return }
             let pending = clippedPush
             clippedPush = nil
-            if !active && isReady && now - packet.stamp < 0.1 { pending?() }
+            if !active && isReady && (0..<0.1).contains(now - packet.stamp) { pending?() }
         case .quiet:
             if active && packet.serial == serial { status = "独占中 · 正在等待首次移动，可按 Esc 返回" }
         case .expired:
@@ -175,6 +186,8 @@ final class M240Controller {
             lost = nil
             ready = false
             rearming = true
+            expired = true
+            metrics?.released(now: lastResponse, ignored: 0)
             lastAttempt = "两分钟未收到首份鼠标数据，已释放"
             status = "保留在 A · 正在恢复监听"
             callback?()
@@ -183,6 +196,7 @@ final class M240Controller {
             guard packet.serial == serial, let receive else { return }
             guard now - packet.stamp < 0.25 else { return fail() }
             if !receivedReport {
+                metrics?.receivedFirst(now: lastResponse)
                 status = "正在使用 M240 B 独占模式"
                 retryDelay = 0.25
                 receivedReport = true
@@ -205,6 +219,7 @@ final class M240Controller {
     }
 
     private func stop(_ reason: String) {
+        metrics?.workerStopped()
         let callback = lost
         receive = nil
         lost = nil
@@ -285,6 +300,8 @@ final class M240Controller {
         let request = M240Packet(.acquire, serial, M240Report(dx: direction, dy: 0, buttons: 0, wheel: 0))
         switch exchange(request, timeout: 0.080) {
         case .granted:
+            metrics?.granted(manual: direction == 0, requested: request.stamp, now: lastResponse)
+            expired = false
             receivedReport = false
             suppressedTail = 0
             lastButtons = 0
@@ -307,31 +324,39 @@ final class M240Controller {
     }
 
     @discardableResult
-    func end(pushDirection: Int = 0) -> CGPoint {
-        guard active else { return .zero }
+    func end(pushDirection: Int = 0, from start: CGPoint = .zero,
+             gain: CGFloat = 1, bounds: CGRect? = nil) -> CGPoint {
+        guard active else { return start }
         receive = nil
         lost = nil
-        var delta = CGPoint.zero
+        var point = start
         let request = M240Packet(.release, serial, M240Report(dx: pushDirection, dy: 0, buttons: 0, wheel: 0))
         let response = exchange(request, timeout: 0.060) { report in
             // A click that arrived after deciding to leave has no verified
             // target. Do not post it to an arbitrary A window or back to B.
             if report.buttons != lastButtons || report.wheel != 0 { suppressedTail += 1 }
             lastButtons = report.buttons
-            delta.x += CGFloat(report.dx)
-            delta.y += CGFloat(report.dy)
+            point.x += CGFloat(report.dx) * gain
+            point.y += CGFloat(report.dy) * gain
+            // A clipped outward report cannot cancel the following inward
+            // report. Respect report order even within the release handshake.
+            if let bounds {
+                point.x = min(bounds.maxX - 1, max(bounds.minX, point.x))
+                point.y = min(bounds.maxY - 1, max(bounds.minY, point.y))
+            }
         }
         guard response == .released || response == .expired else {
             lastAttempt = "上次释放未确认，已停止工作进程"
             fail()
-            return .zero
+            return start
         }
+        metrics?.released(now: lastResponse, ignored: suppressedTail)
         lastAttempt = receivedReport ? "上次独占已释放" : "上次独占已释放，未收到鼠标数据"
         if suppressedTail > 0 { lastAttempt = "已释放 · 为避免误操作，已忽略交接中的 \(suppressedTail) 份按键或滚轮报告" }
         ready = false
         rearming = true
         status = "保留在 A · 正在恢复监听"
-        return delta
+        return point
     }
 
     deinit {

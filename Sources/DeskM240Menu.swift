@@ -67,6 +67,7 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
         }
         let enabled = controller.enabled
         if enabled { add("关闭实验模式", #selector(disable)) }
+        if let stats = controller.metrics { appendMetrics(to: menu, desk: desk, stats: stats) }
         guard desk.senderOptions && desk.scene == .live else {
             add("以 A 端身份连接后可设置")
             return
@@ -103,6 +104,53 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         add("M240 B 自然滚动", #selector(toggleWheel))
         menu.items.last?.state = controller.reverseWheel ? .on : .off
+        if controller.metrics == nil {
+            add("开启本次测试汇总（仅本机内存）", #selector(enableMetrics))
+        }
+    }
+
+    @objc private func enableMetrics() {
+        guard let desk, canConfigure(desk), controller.enabled, controller.metrics == nil else { return }
+        controller.metrics = M240Metrics()
+    }
+
+    @objc private func clearMetrics() { controller.metrics = nil }
+
+    private func appendMetrics(to menu: NSMenu, desk: Desk, stats m: M240Metrics) {
+        let parent = menu.addItem(withTitle: "本次测试汇总", action: nil, keyEquivalent: "")
+        let summary = NSMenu(title: parent.title)
+        summary.autoenablesItems = false
+        parent.submenu = summary
+        func line(_ text: String) {
+            summary.addItem(withTitle: text, action: nil, keyEquivalent: "").isEnabled = false
+        }
+        func count(_ e: M240Metrics.Estimate) -> Int { m.estimates[e] ?? 0 }
+        func exits(_ r: M240Metrics.Return) -> Int { m.returns[r] ?? 0 }
+        func groups(_ values: [Int]) -> String { values.map(String.init).joined(separator: " / ") }
+        line("仅统计 A 本次运行，无法确认 B 已收到")
+        line("独占许可 \(m.grants)（手动 \(m.manualGrants)） · 开始转发 \(m.starts)（手动 \(m.manualStarts)）")
+        line("收到独占首包 \(m.firstReports) · 忽略交接按键或滚轮 \(m.suppressed) 份")
+        let measured = m.overflow.reduce(0, +)
+        line("触边余量可估 \(measured) · 从接缝进入 \(m.starts - m.manualStarts - measured)")
+        line("倍率拟合 \(count(.calibrated)) · 默认倍率 \(count(.unit)) · 贴边重入 \(count(.reentry))")
+        line("时序不确定 · 保留后续位移 \(count(.uncertain)) · 退到接缝 \(count(.uncertainBoundary))")
+        line("无有效时间样本 \(count(.noSamples)) · 样本无效 \(count(.invalid)) · 缺少屏内点 \(count(.noAnchor))")
+        line("反向或无外推 \(count(.reversed)) · 位移不足 \(count(.short))")
+        line("倍率 <1 / =1 / >1　\(groups(m.gains))")
+        line("余量 0 / 0–8 / >8 点　\(groups(m.overflow))")
+        summary.addItem(.separator())
+        line("归还 · 跨屏 \(exits(.edge)) · Esc \(exits(.escape)) · 本机指针 \(exits(.pointer)) · 坐标变化 \(exits(.drift))")
+        line("首包超时 \(exits(.timeout)) · 工作进程中断 \(exits(.worker)) · 系统保护 \(exits(.system))")
+        line("设置或布局 \(exits(.configuration)) · 会话停止 \(exits(.session)) · 启动取消 \(exits(.aborted))")
+        line("请求至许可 <10 / 10–25 / ≥25 ms　\(groups(m.grantTimes))")
+        line("许可至首包 <25 / 25–5000 / ≥5000 ms　\(groups(m.firstTimes))")
+        line("释放至就绪 <10 / 10–35 / ≥35 ms　\(groups(m.readyTimes))")
+        let state = desk.links.isEmpty ? "无连接" : desk.tray?.hasShortcut == true ? "已注册" : "未注册"
+        line("紧急键 · 当前全局热键\(state)")
+        line("命中 · 全局 \(m.emergencies[.carbon] ?? 0) · 接管 \(m.emergencies[.capture] ?? 0) · 窗口 \(m.emergencies[.directed] ?? 0)")
+        summary.addItem(.separator())
+        let clear = summary.addItem(withTitle: "停止并清空汇总", action: #selector(clearMetrics), keyEquivalent: "")
+        clear.target = self
     }
 
     @objc private func enableBackground() {

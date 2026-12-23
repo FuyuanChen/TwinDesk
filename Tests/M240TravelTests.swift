@@ -231,12 +231,116 @@ struct M240TravelTests {
         print("PASS: 4096 seeded M240 shared histories to first wire frame and first exclusive report")
     }
 
+    static func timing(_ rig: Rig) {
+        let hist = rig.history([(0.100, 12, 540), (0.108, 2, 540), (0.116, 0, 540)])
+        func solve(_ packets: [M240Packet]) -> M240Travel.Landing {
+            hist.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 540), samples: packets, now: 0.120)
+        }
+        for microseconds in -250...250 {
+            let offset = Double(microseconds) / 1_000_000
+            let time = 0.108 + offset
+            for packets in [
+                [rig.sample(0.10001, 10), rig.sample(time, 10), rig.sample(0.11599, 10)],
+                [rig.sample(0.100 + offset, 10), rig.sample(0.104, 10), rig.sample(0.112, 10)],
+                [rig.sample(0.104, 10), rig.sample(time, 85, 17), rig.sample(0.112, 10)]
+            ] {
+                let result = solve(packets)
+                precondition(result.estimate == .uncertain && result.overflow == 8 && result.gain == 1)
+                var stream = rig.first(result, 8, 450)
+                precondition(stream.handleM240(dx: 10 * rig.sign, dy: 0, buttons: 0, wheel: 0,
+                                                now: 1.002) == [rig.frame(18, 450)])
+            }
+            let intermediate = rig.history([(0.092, 82, 540), (0.100, 42, 540), (0.108, 2, 540), (0.116, 0, 540)])
+            let multi = intermediate.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 540),
+                samples: [rig.sample(0.096, 10), rig.sample(0.100 + offset, 10), rig.sample(0.104, 20),
+                          rig.sample(0.112, 10)], now: 0.120)
+            precondition(multi.estimate == .calibrated && multi.gain == 2 && multi.overflow == 18)
+            let confirmed = intermediate.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 540),
+                samples: [rig.sample(0.096, 20), rig.sample(0.104, 20), rig.sample(time, 10),
+                          rig.sample(0.112, 10)], now: 0.120)
+            precondition(confirmed.estimate == .uncertain && confirmed.gain == 2 && confirmed.overflow == 18)
+            let turn = solve([rig.sample(0.104, 10), rig.sample(time, -1), rig.sample(0.112, 10)])
+            precondition(turn.estimate == .reversed && !turn.measured)
+            let uncertain = solve([rig.sample(0.104, 10), rig.sample(time, 10)])
+            precondition(!uncertain.measured && uncertain.estimate == .uncertainBoundary)
+            let diagonal = solve([rig.sample(time, 10), rig.sample(0.112, 10, 10), rig.sample(0.116, 16, -3)])
+            precondition(diagonal.overflow == 24 && diagonal.remainingY == 5)
+            rig.first(diagonal, 24, 542.0 / 1080 * 900 + 5)
+        }
+        // Do not discard a clearly later report when a clean, non-unit
+        // ratio can be inferred from a shorter stretch.
+        let clean = rig.history([(0.092, 32, 540), (0.100, 22, 540), (0.108, 2, 540), (0.116, 0, 540)])
+        let fitted = clean.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 540),
+            samples: [rig.sample(0.09201, 5), rig.sample(0.104, 10), rig.sample(0.109, 10)], now: 0.120)
+        precondition(fitted.estimate == .calibrated && fitted.gain == 2 && fitted.overflow == 18)
+        print("PASS: M240 \(rig.side) 501 phase offsets, start/anchor, merged bursts, direction and next speed")
+    }
+
+    static func fractional(_ rig: Rig) {
+        var tested = 0
+        for d in 5...64 {
+            let path = rig.history([(0.100, CGFloat(2*d), 540), (0.108, CGFloat(d), 540), (0.116, 0, 540)])
+            for raw in 4...64 {
+                let expected = CGFloat(d) / CGFloat(raw)
+                guard (0.5...2.5).contains(expected) else { continue }
+                let landing = path.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 540),
+                    samples: [rig.sample(0.104, raw), rig.sample(0.112, raw)], now: 0.120)
+                precondition(landing.estimate == .calibrated && landing.gain == expected)
+                precondition(landing.overflow == 0 && landing.remainingY == 0)
+                var stream = rig.first(landing, 0, 450)
+                let frame = stream.handleM240(dx: rig.sign * raw * 10, dy: 0, buttons: 0, wheel: 0, now: 1.002)
+                precondition(frame == [rig.frame(CGFloat(d * 10), 450)])
+                tested += 1
+            }
+        }
+        precondition(tested == 2288)
+        for diff: CGFloat in [-1e-7, -1e-10, 1e-10, 1e-7] {
+            let history = rig.history([(0.108, 10 - diff, 540), (0.116, 0, 545)])
+            let result = history.resolve(side: rig.side, on: rig.screen, at: rig.point(0, 545),
+                samples: [rig.sample(0.109, 0, 3), rig.sample(0.112, 10, 2)], now: 0.120)
+            precondition(result.measured == (diff >= -1e-9))
+            if diff <= 1e-9 { precondition(result.overflow == 0 && result.remainingY == 0) }
+            else { precondition(abs(result.overflow - diff) < 1e-10) }
+        }
+        print("PASS: M240 \(rig.side) 2288 exact touches including 15/11, next frame and near-zero gap")
+    }
+
+    static func reentry(_ rig: Rig) {
+        let h = rig.screen.frame.height - 1
+        let target = rig.size.height - 1
+        for direction: Int in [-1, 1] {
+            let d = CGFloat(direction)
+            for inset: CGFloat in [0, 0.25, 0.5] {
+                let push = M240Travel(returnedAt: 0.1, returnDistance: inset)
+                for diagonal in [0, 20] {
+                    let y = h / 2 + d * 60
+                    let dy = d * CGFloat(diagonal)
+                    let current = rig.point(0, y + dy)
+                    let samples = [rig.sample(0.102, 0, direction * 60), rig.sample(0.108, 10, direction * diagonal)]
+                    let result = push.resolve(side: rig.side, on: rig.screen, at: current, samples: samples, now: 0.120)
+                    let consumed = dy * inset / 10
+                    precondition(result.estimate == .reentry && result.remainingY == dy - consumed)
+                    precondition(abs(result.fraction - (y + consumed) / h) < 1e-12)
+                    rig.first(result, 10 - inset, (y + consumed) / h * target + dy - consumed)
+                }
+            }
+            let corner = M240Travel(returnedAt: 0.10).resolve(side: rig.side, on: rig.screen,
+                at: rig.point(0, d < 0 ? 0 : h), samples: [rig.sample(0.11, 10, 20 * direction)], now: 0.12)
+            rig.first(corner, 10, d < 0 ? 0 : target)
+        }
+        print("PASS: M240 \(rig.side) seam vertical then diagonal, clipped corners, fractional reentry \(h) to \(target)")
+    }
+
     static func main() {
         for side: DesktopSide in [.left, .right] {
             let rig = Rig(side)
             split(rig)
             rejectsAmbiguity(rig)
             badCalibration(rig)
+            timing(rig)
+            fractional(rig)
+            reentry(rig)
+            reentry(Rig(side, source: rig.size, target: rig.screen.frame.size))
         }
         randomFirstFrames()
     }

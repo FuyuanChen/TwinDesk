@@ -89,6 +89,36 @@ struct M240MenuTests {
         click("M240 B 自然滚动")
         let reopened = M240Controller(defaults: defaults)
         precondition(reopened.enabled && reopened.reverseWheel && !reopened.active && !reopened.isReady)
+        update()
+        precondition(controller.metrics == nil && has("开启本次测试汇总"))
+        click("开启本次测试汇总（仅本机内存）")
+        let stats = controller.metrics!
+        precondition(reopened.metrics == nil && !controller.active)
+        stats.granted(manual: false, requested: 0, now: 0.01)
+        stats.started(.uncertain, gain: 1, extra: 8)
+        stats.receivedFirst(now: 5.01)
+        stats.receivedFirst(now: 6)
+        stats.returned(.edge)
+        stats.released(now: 6, ignored: 2)
+        stats.ready(now: 6.040)
+        stats.ready(now: 6.050)
+        stats.emergency(.directed)
+        precondition(stats.grantTimes == [0, 1, 0] && stats.firstTimes == [0, 0, 1])
+        precondition(stats.readyTimes == [0, 0, 1] && stats.suppressed == 2)
+        desk.scene = .home
+        update()
+        let summary = menu.item(withTitle: "本次测试汇总")!.submenu!
+        precondition(summary.items.contains { $0.title.contains("保留后续位移 1") })
+        precondition(summary.items.contains { $0.title.contains("窗口 1") })
+        let clear = summary.item(withTitle: "停止并清空汇总")!
+        precondition(clear.isEnabled && clear.target === branch)
+        _ = branch.perform(clear.action!)
+        update()
+        precondition(controller.metrics == nil && !has("本次测试汇总"))
+        desk.scene = .live
+        update()
+        click("开启本次测试汇总（仅本机内存）")
+        precondition(controller.metrics?.grants == 0)
         desk.trusted = false
         desk.refreshControls()
         update()
@@ -97,6 +127,8 @@ struct M240MenuTests {
         update()
         click("关闭实验模式")
         precondition(!controller.enabled && !desk.readingHelp)
+        precondition(controller.metrics == nil)
+        print("PASS: M240 local summary opt-in, bucket boundaries, clear, disconnect visibility and no persistence")
         print("PASS: M240 menu opt-in, authorization, fallback, wheel and reconnect preferences")
     }
 }

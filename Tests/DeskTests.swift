@@ -1,5 +1,6 @@
 // Offscreen: no windows, system input injection, pasteboard, USB peers or real keystrokes.
 import AppKit
+import Carbon.HIToolbox
 
 final class MemoryStore: PeerStore {
     var record: RememberedPeer?
@@ -53,6 +54,7 @@ struct DeskTests {
     }
     static func main() {
         desktopEscape()
+        desktopEmergency()
         DispatchQueue.main.asyncAfter(deadline:.now()+30) { fail("timeout") }
         DispatchQueue.main.async {
             precondition(a.mode == .desktop && b.mode == .desktop)
@@ -138,6 +140,133 @@ struct DeskTests {
         wait(receiver.scene == .home)
         precondition(sender.paused && sender.links.isEmpty)
         print("PASS: desktop Esc preserves the paired session, releases held input and allows re-entry")
+    }
+
+    // Real loopback sessions and AppKit entry points. No global registration
+    // or OS event posting. The two dispatches are distinct from a Carbon hit.
+    static func desktopEmergency() {
+        func wait(_ ok: @autoclosure () -> Bool, line: UInt = #line) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while !ok() {
+                if ProcessInfo.processInfo.systemUptime >= deadline { fail("desktop emergency line \(line)") }
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.003))
+            }
+        }
+        let flags: NSEvent.ModifierFlags = [.command, .control, .option]
+        let period = UInt16(kVK_ANSI_Period)
+        let suite = "local.twindesk.tests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "senderBackgroundEnabled")
+        let frame = NSRect(origin: .zero, size: Desk.size)
+        // Avoid choosing a client's ephemeral TCP port as the next listener.
+        // Each receiver needs the same unused local port for discovery and TLS.
+        var used = Set<UInt16>()
+        func newCable() -> CableRoute {
+            func available(_ port: UInt16, type: Int32) -> Bool {
+                let fd = socket(AF_INET, type, 0)
+                precondition(fd >= 0)
+                defer { close(fd) }
+                var endpoint = sockaddr_in()
+                endpoint.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+                endpoint.sin_family = sa_family_t(AF_INET)
+                endpoint.sin_addr.s_addr = inet_addr("127.0.0.1")
+                endpoint.sin_port = port.bigEndian
+                return withUnsafePointer(to: &endpoint) { address in
+                    address.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+                    }
+                }
+            }
+            for _ in 0..<32 {
+                let port = UInt16.random(in: 22400...26499)
+                if used.insert(port).inserted && available(port, type: SOCK_STREAM) && available(port, type: SOCK_DGRAM) {
+                    return CableRoute.loopback(port)
+                }
+            }
+            fail("no available local test port")
+        }
+        let deliveries: [(M240Metrics.EmergencySource, Bool)] =
+            [(.directed, false), (.directed, true), (.carbon, false), (.carbon, true), (.capture, true)]
+        for (source, engaged) in deliveries {
+            let metrics = M240Metrics()
+            M240Controller.shared.metrics = metrics
+            defer { M240Controller.shared.metrics = nil }
+            let sender = TestDesk(frame: frame, defaults: defaults, peerStore: PeerStore())
+            let tray = DeskMenu(desk: sender)
+            sender.trusted = true
+            let peers = [TestDesk(frame: frame, defaults: defaults, peerStore: PeerStore()),
+                         TestDesk(frame: frame, defaults: defaults, peerStore: PeerStore())]
+            for (i, peer) in peers.enumerated() {
+                if i > 0 { sender.act(.add) }
+                peer.granted = true
+                let route = newCable(), invite = Invitation()
+                peer.pair(.receiver, route: route, invite: invite)
+                wait(peer.scene == .showing)
+                sender.pair(.sender, route: route, invite: invite, remember: true)
+                wait(sender.scene == .waiting && peer.scene == .consent)
+                peer.act(.allowRemember)
+                wait(sender.links.count == i + 1 && peer.scene == .live)
+            }
+            let target = sender.links[1], sink = peers[1].desktop!
+            if engaged {
+                target.control.testEngaged = true
+                target.session.send(.desktop(.move(20, 30)))
+                target.session.send(.desktop(.button(0, true, 1)))
+                target.session.send(.desktop(.modifiers(1)))
+                wait(sink.remote && sink.testReceived.count == 3)
+            }
+            sender.active = false
+            sender.type(".", flags: flags, key: period)
+            sender.active = true
+            sender.type(".", flags: [.command, .option], key: period)
+            sender.type(".", flags: flags.union(.shift), key: period)
+            sender.type(".", flags: flags, key: UInt16(kVK_ANSI_Comma))
+            sender.type(".", flags: flags, repeatKey: true, key: period)
+            precondition(sender.links.count == 2 && !sender.paused && target.control.engaged == engaged)
+            // Simulate the Carbon callback's decoded identifier, never
+            // register a real shortcut or post an event to another app.
+            let id = EventHotKeyID(signature: 0x5457444b, id: 2)
+            precondition(!tray.hasShortcut)
+            precondition(tray.handleShortcut(EventHotKeyID(signature: 0, id: 2)) == OSStatus(eventNotHandledErr))
+            precondition(tray.handleShortcut(EventHotKeyID(signature: id.signature, id: 1)) == OSStatus(eventNotHandledErr))
+            switch source {
+            case .directed where engaged:
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags.union(.capsLock),
+                    timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: ".",
+                    isARepeat: false, keyCode: period)!
+                precondition(sender.performKeyEquivalent(with: event))
+            case .directed:
+                sender.type(".", flags: flags, key: period)
+            case .carbon:
+                sender.active = false
+                precondition(tray.handleShortcut(id) == noErr)
+                if engaged {
+                    sender.end(pauseReconnect: false) // Link lost before the queued Carbon action.
+                    precondition(!sender.paused)
+                }
+                wait(sender.paused)
+            case .capture:
+                sender.active = false
+                target.control.disconnectAll?()
+            }
+            if !sender.paused || !sender.links.isEmpty { fail("emergency did not stop both links") }
+            precondition(tray.handleShortcut(id) == noErr) // Duplicate delivery after shutdown.
+            wait(peers.allSatisfy { $0.scene == .home })
+            sender.active = true
+            precondition(metrics.emergencies == [source: 1])
+            precondition(!target.control.engaged && sender.scene == .home && sender.devices.count == 2)
+            if engaged {
+                precondition(sink.testReceived.suffix(2).map(\.type) == [.leftMouseUp, .flagsChanged])
+                precondition(sink.testReceived.last?.flags == [])
+            }
+            sender.type(".", flags: flags, key: period)
+            precondition(sender.paused)
+            sender.act(.resume)
+            sender.type(".", flags: flags, key: period)
+            precondition(!sender.paused)
+        }
+        print("PASS: directed keyDown, key equivalent, simulated Carbon ID and capture each stop both links once")
     }
     static func sideTest() {
         let suite = "local.twindesk.tests.\(UUID().uuidString)"

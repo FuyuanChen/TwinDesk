@@ -296,7 +296,7 @@ class Desk: NSView {
             guard let self, let current else { return false }
             return self.permitsEntry(current)
         }
-        control.disconnectAll = { [weak self] in self?.stopAll() }
+        control.disconnectAll = { [weak self] in self?.emergencyStop(.capture) }
         control.changed = { [weak self, weak current] in
             guard let self, let current, self.links.contains(where: { $0 === current }) else { return }
             if !current.control.hint.isEmpty || self.issue.isEmpty {
@@ -756,6 +756,14 @@ class Desk: NSView {
         default: return [b(347,375,206,"取消配对",.stop)]
         }
     }
+    func emergencyStop(_ source: M240Metrics.EmergencySource) {
+        // Only the first delivery can stop an active session. A late duplicate
+        // must not re-pause automatic connection or cancel a fresh pairing.
+        guard !links.isEmpty else { return }
+        M240Controller.shared.metrics?.emergency(source)
+        stopAll()
+    }
+
     func stopAll() {
         // The socket can close between showing a menu and clicking Stop.
         // Keep the explicit pause effective even in that case.
@@ -1092,7 +1100,23 @@ class Desk: NSView {
         if !consumeDesktopEscape() { super.cancelOperation(sender) }
     }
 
+    // A key directed to the main window can bypass both Carbon and the
+    // session tap. AppKit normally offers Command chords as key equivalents.
+    private func consumeEmergency(_ e: NSEvent) -> Bool {
+        guard e.type == .keyDown, !e.isARepeat,
+              DesktopHandoff.emergencyKey(code: Int64(e.keyCode),
+                  flags: CGEventFlags(rawValue: UInt64(e.modifierFlags.rawValue))),
+              foreground, mode == .desktop, role == .sender, scene == .live, !links.isEmpty else { return false }
+        emergencyStop(.directed)
+        return true
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        consumeEmergency(event) || super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with e: NSEvent) {
+        if consumeEmergency(e) { return }
         if e.keyCode == kVK_Escape, consumeDesktopEscape() { return }
         guard foreground, setup == nil else { return }
         if e.keyCode == kVK_Escape {

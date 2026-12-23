@@ -659,6 +659,13 @@ struct DesktopHandoffTests {
         }
         precondition(route(kVK_Escape) == .returnLocal)
         precondition(route(kVK_ANSI_Period, [.maskControl,.maskAlternate,.maskCommand]) == .disconnect)
+        let stop: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate]
+        precondition(route(kVK_ANSI_Period, stop.union(.maskAlphaShift)) == .disconnect)
+        precondition(route(kVK_ANSI_Period, stop.union(.maskShift)) == .forward)
+        precondition(route(kVK_ANSI_Period, stop.union(.maskSecondaryFn)) == .forward)
+        precondition(route(kVK_ANSI_Period, [.maskAlternate, .maskCommand]) == .forward)
+        precondition(DesktopHandoff.route(.keyUp, code: Int64(kVK_ANSI_Period), flags: stop, secure: false) == .forward)
+        precondition(DesktopHandoff.route(.keyDown, code: Int64(kVK_ANSI_Period), flags: stop, secure: true) == .unavailable(.secureInput))
         precondition(route(kVK_ANSI_Q, [.maskControl,.maskCommand]) == .system)
         precondition(route(kVK_Escape, [.maskCommand,.maskAlternate]) == .system)
         precondition(DesktopHandoff.route(.tapDisabledByTimeout, code: 0, flags: [], secure: false) == .unavailable(.timeout))

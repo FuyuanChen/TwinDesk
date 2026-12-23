@@ -214,7 +214,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             panel?.update(now: now)
             guard self.handoff === handoff else { return }
             guard handoff.checkCursor() else {
-                if exclusive { return leave(reposition: false) }
+                if exclusive { return leave(reposition: false, reason: .drift) }
                 return interrupted(.cursor)
             }
             capsLock.tick()
@@ -233,7 +233,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         }
     }
 
-    func returnLocal() { leave() }
+    func returnLocal() { leave(reason: .escape) }
 
     func enter() {
         let p = DesktopCaptureSystem.mouseLocation
@@ -279,11 +279,12 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
 
     private func startHandoff(on screen: CaptureScreen, manual: Bool, crossing: M240Travel) {
         if let reason = DesktopCaptureSystem.blocker { return interrupted(reason) }
+        var resolved: M240Travel.Landing?
         let result = m240.begin(direction: manual ? 0 : (side == .left ? -1 : 1),
                                 report: { [weak self] in self?.forwardMouse($0) },
                                 interrupted: { [weak self] in
             guard let self, self.exclusive else { return }
-            self.leave(reposition: false, failure: .disabled)
+            self.leave(reposition: false, failure: .disabled, reason: self.m240.expired ? .timeout : .worker)
         })
         switch result {
         case .skip:
@@ -297,16 +298,12 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                   manual || screen.isOuterEdge(p, side: side, in: screens) else {
                 return leave(reposition: false)
             }
-            if manual {
-                m240.landingStatus = "手动接管 · 从接收屏中部进入"
-            } else {
+            if !manual {
                 let result = crossing.resolve(side: side, on: screen, at: p, samples: m240.approach,
                                               now: ProcessInfo.processInfo.systemUptime)
                 fraction = result.fraction
                 landing = result.entry
-                m240.landingStatus = result.measured ?
-                    String(format: "上次触边 · 余量 %.1f 点 · 倍率 %.2f", result.overflow, result.gain) :
-                    "上次触边 · 数据不足，从接缝进入"
+                resolved = result
             }
         case .ordinary: break
         }
@@ -319,7 +316,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         }
         let transfer = DesktopHandoff(cursor: cursor)
         if exclusive {
-            transfer.isolatePointer { [weak self] in self?.leave(reposition: false) }
+            transfer.isolatePointer { [weak self] in self?.leave(reposition: false, reason: .pointer) }
         }
         transfer.deliver = { [weak self, weak transfer] event in
             guard let self, let transfer, self.handoff === transfer, self.stream != nil else { return }
@@ -330,7 +327,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             switch reason {
             case .disconnect: self.disconnect()
             case .unavailable(let reason): self.interrupted(reason)
-            default: self.leave()
+            case .returnLocal: self.leave(reason: .escape)
+            default: self.leave(reason: .system)
             }
         }
         if let reason = DesktopCaptureSystem.start(transfer) { return interrupted(reason) }
@@ -354,7 +352,21 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         // capture uses a transparent cursor panel.
         startControlTimer()
         beginStream()
-        guard handoff === transfer, let panel, running else { return }
+        // Count entry only once the local stream has submitted its first
+        // frame. A grant alone does not imply forwarding or B reception.
+        guard handoff === transfer, running, stream != nil else { return }
+        if exclusive {
+            m240.metrics?.started(resolved?.estimate, gain: resolved?.gain ?? 1, extra: resolved?.overflow ?? 0)
+            if let result = resolved {
+                let label = result.estimate == .uncertain ? "时序不确定" : "上次触边"
+                m240.landingStatus = result.measured ?
+                    String(format: "%@ · 余量 %.1f 点 · 倍率 %.2f", label, result.overflow, result.gain) :
+                    "上次触边 · 数据不足，从接缝进入"
+            } else {
+                m240.landingStatus = "手动接管 · 从接收屏中部进入"
+            }
+        }
+        guard let panel else { return }
         panel.present()
         guard handoff === transfer, self.panel === panel, running else { return }
         if !lock.hidden { panel.hideUntilMoved(using: DesktopCaptureSystem.hideUntilMoved) }
@@ -362,7 +374,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     private func interrupted(_ reason: DesktopHandoff.Failure) {
-        leave(failure: reason)
+        leave(failure: reason, reason: .system)
     }
 
     private func disconnect() {
@@ -427,7 +439,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if let window, window === (notification.object as? NSWindow), stream != nil { leave() }
     }
 
-    private func leave(notify: Bool = true, reposition: Bool = true, failure: DesktopHandoff.Failure? = nil) {
+    private func leave(notify: Bool = true, reposition: Bool = true, failure: DesktopHandoff.Failure? = nil,
+                       reason: M240Metrics.Return = .configuration) {
         guard let screen = entryScreen else { return }
         entryScreen = nil
         let wasControlling = stream != nil
@@ -455,7 +468,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let edgeFrame = stream?.edgeFrame
         let crossed = stream?.returnOverflow != nil
         let gain = stream?.gain ?? 1
-        let exact = stream?.returnOverflow == 0 && releasingMouse && reposition && notify
+        let returning = crossed && releasingMouse && reposition && notify && failure == nil
         var destination = reposition ? (failure == .cursor ? entry : stream?.returnPoint(on: screen)) : nil
         stream = nil
         if wasControlling && notify {
@@ -465,11 +478,13 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             session.send(.leave)
         }
         if releasingMouse {
-            let tail = m240.end(pushDirection: exact ? (side == .left ? -1 : 1) : 0)
-            if crossed, let point = destination {
-                let bounds = screen.bounds
-                destination = CGPoint(x: min(bounds.maxX - 1, max(bounds.minX, point.x + tail.x * gain)),
-                                      y: min(bounds.maxY - 1, max(bounds.minY, point.y + tail.y * gain)))
+            // The tail is only known once release is acknowledged. Request
+            // the next stroke now, then arm it only for a clipped landing.
+            if returning, let start = destination {
+                destination = m240.end(pushDirection: side == .left ? -1 : 1, from: start,
+                                       gain: gain, bounds: screen.bounds)
+            } else {
+                m240.end()
             }
         }
         if !DesktopCaptureSystem.stillValid(screen) { destination = nil }
@@ -485,23 +500,28 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         overlay?.orderOut(nil)
         lease.release()
         if wasControlling && notify { changed(false) }
+        if releasingMouse, let metrics = m240.metrics {
+            let outcome: M240Metrics.Return = !wasControlling ? .aborted : !notify ? .session : crossed ? .edge : reason
+            metrics.returned(outcome)
+        }
         if !restored { activationFailed(.restore) }
         else if let failure { activationFailed(failure) }
         else if wasControlling && notify && capsLock.failed { activationFailed(.capsLock) }
         let returned = ProcessInfo.processInfo.systemUptime
         watchEdge(returnedAt: wasControlling ? returned : nil)
-        // Exactly on A's boundary, an outward stroke need not change its
-        // clipped coordinate. Require a fresh directional HID report from the
-        // new shared epoch. A stale push cannot act on a different watcher.
-        if exact && restored, let watcher, let destination,
-           destination.x == (side == .left ? screen.bounds.minX : screen.bounds.maxX - 1) {
-            m240.clippedPush = { [weak self, weak watcher] in
-                guard let self, let watcher, self.watcher === watcher else { return }
-                let p = DesktopCaptureSystem.mouseLocation
-                guard screen.isOuterEdge(p, side: self.side, in: self.screens) else { return }
-                self.enter(on: screen, at: screen.fraction(at: p),
-                           crossing: M240Travel(returnedAt: returned))
-            }
+        // Inside the same half-point band as DesktopEdge the next outward
+        // stroke may not change A's sampled position at all. Count only the
+        // distance remaining after queued motion and display clipping.
+        guard returning && restored, let watcher, let destination else { return }
+        let edge = side == .left ? screen.bounds.minX : screen.bounds.maxX - 1
+        let distance = abs(destination.x - edge)
+        guard distance <= 0.5 else { return }
+        m240.onClippedPush { [weak self, weak watcher] in
+            guard let self, let watcher, self.watcher === watcher else { return }
+            let p = DesktopCaptureSystem.mouseLocation
+            guard screen.isOuterEdge(p, side: self.side, in: self.screens) else { return }
+            self.enter(on: screen, at: screen.fraction(at: p),
+                       crossing: M240Travel(returnedAt: returned, returnDistance: distance))
         }
     }
 

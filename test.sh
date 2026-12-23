@@ -14,7 +14,7 @@ compile() {
 }
 compile_capture() {
     compile Sources/{Model,DesktopInput,DesktopOutput,DesktopCapture,DesktopCursorPanel,DesktopHandoff}.swift \
-        Sources/DesktopM240{Worker,Controller,Travel}.swift Tests/M240SimulatedDevice.swift Tests/CaptureHandoffTests.swift -o "$d/capture"
+        Sources/DesktopM240{Worker,Metrics,Controller,Travel}.swift Tests/M240SimulatedDevice.swift Tests/CaptureHandoffTests.swift -o "$d/capture"
 }
 if [[ "${1:-}" == "--window-hit-test" ]]; then
     compile -D LAB_TESTING Sources/USBLink.swift Sources/Model.swift Sources/RememberedPeer.swift Sources/Session.swift Sources/Discovery.swift \
@@ -26,10 +26,10 @@ if [[ "${1:-}" == "--window-hit-test" ]]; then
     exit 0
 fi
 compile Sources/DesktopM240Device.swift Tests/M240DeviceTests.swift -o "$d/m240-device"
-compile Sources/DesktopM240{Worker,Controller}.swift Tests/M240SimulatedDevice.swift Tests/M240WorkerTests.swift -o "$d/m240-worker"
+compile Sources/DesktopM240{Worker,Metrics,Controller}.swift Tests/M240SimulatedDevice.swift Tests/M240WorkerTests.swift -o "$d/m240-worker"
 "$d/m240-device"
 "$d/m240-worker"
-compile Sources/{Model,DesktopInput,DesktopM240Worker,DesktopM240Travel}.swift \
+compile Sources/{Model,DesktopInput,DesktopM240Worker,DesktopM240Metrics,DesktopM240Travel}.swift \
     Tests/{M240SimulatedDevice,M240TravelTests}.swift -o "$d/m240-travel"
 "$d/m240-travel"
 compile_capture

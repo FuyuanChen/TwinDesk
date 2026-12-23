@@ -149,23 +149,46 @@ final class DeskMenu: NSObject, NSMenuDelegate {
     @objc private func resume() { desk?.resumeAutomatic() }
     @objc private func quit() { NSApp.terminate(nil) }
 
+    private static let disconnectKey = EventHotKeyID(signature: 0x5457444b, id: 2)
+
+    func handleShortcut(_ id: EventHotKeyID) -> OSStatus {
+        guard id.signature == Self.disconnectKey.signature, id.id == Self.disconnectKey.id else {
+            return OSStatus(eventNotHandledErr)
+        }
+        // Return to Carbon before stopAll unregisters the running handler.
+        guard let desk, !desk.links.isEmpty else { return noErr }
+        let targets = desk.links
+        DispatchQueue.main.async { [weak desk] in
+            guard let desk else { return }
+            if desk.links.isEmpty {
+                // The last link may have dropped since the key was pressed.
+                // Preserve the stop request without cancelling a new pairing.
+                guard desk.scene == .home, !desk.paused else { return }
+                M240Controller.shared.metrics?.emergency(.carbon)
+                desk.stopAll()
+            } else if desk.links.contains(where: { link in targets.contains { $0 === link } }) {
+                desk.emergencyStop(.carbon)
+            }
+        }
+        return noErr
+    }
+
     private func registerShortcut() {
         var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let callback: EventHandlerUPP = { _, event, context in
             guard let event, let context else { return OSStatus(eventNotHandledErr) }
             var id = EventHotKeyID()
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
-                  id.signature == 0x5457444b, id.id == 2 else { return OSStatus(eventNotHandledErr) }
+                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr else {
+                return OSStatus(eventNotHandledErr)
+            }
             let tray = Unmanaged<DeskMenu>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async { [weak tray] in tray?.stop() }
-            return noErr
+            return tray.handleShortcut(id)
         }
         guard InstallEventHandler(GetApplicationEventTarget(), callback, 1, &kind,
             Unmanaged.passUnretained(self).toOpaque(), &handler) == noErr else { return }
-        let id = EventHotKeyID(signature: 0x5457444b, id: 2)
         if RegisterEventHotKey(UInt32(kVK_ANSI_Period), UInt32(controlKey | optionKey | cmdKey),
-                               id, GetApplicationEventTarget(), 0, &hotKey) != noErr {
+                               Self.disconnectKey, GetApplicationEventTarget(), 0, &hotKey) != noErr {
             unregisterShortcut()
             nextShortcutRetry = ProcessInfo.processInfo.systemUptime + 5
         }

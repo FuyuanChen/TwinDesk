@@ -17,7 +17,8 @@ import Foundation
     static func main() {
         if CommandLine.arguments.dropFirst().first == M240Worker.flag { M240Worker.run() }
         let cycles = CommandLine.arguments.contains("--cycles")
-        setenv("M240_FIXTURE", cycles ? "motion" : "idle", 1)
+        let afterFirst = CommandLine.arguments.contains("--after-first")
+        setenv("M240_FIXTURE", cycles || afterFirst ? "motion" : "idle", 1)
         let suite = "local.twindesk.mock." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -27,9 +28,34 @@ import Foundation
         func begin() -> M240Entry {
             control.begin(direction: 0, report: { _ in fatalError("unexpected movement") }, interrupted: { exits += 1 })
         }
+        let stats = M240Metrics()
+        control.metrics = stats
         control.enabled = true
         control.register(sender, eligible: true)
         wait(control.isReady, until: now + 5)
+        if afterFirst {
+            var reports = 0
+            precondition(control.begin(direction: 0, report: { _ in reports += 1 },
+                                       interrupted: { exits += 1 }) == .exclusive)
+            wait(reports == 2, until: now + 1)
+            let start = now
+            while control.active && now - start < 180 {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+            }
+            precondition(now - start >= 180 && control.active && reports == 2 && exits == 0)
+            precondition(stats.firstReports == 1 && stats.firstTimes.reduce(0, +) == 1)
+            control.end()
+            wait(control.isReady, until: now + 1)
+            precondition(begin() == .exclusive && !control.expired)
+            control.end()
+            wait(control.isReady, until: now + 1)
+            control.register(sender, eligible: false)
+            control.enabled = false
+            wait(begin() == .ordinary, until: now + 2)
+            precondition(stats.readyTimes.reduce(0, +) == 2 && exits == 0)
+            print("PASS: 180s idle after first reports, one first-packet count, same worker reusable")
+            return
+        }
         if cycles {
             var frames = 0
             for i in 1...1000 {
@@ -51,6 +77,9 @@ import Foundation
             control.enabled = false
             wait(begin() == .ordinary, until: now + 2)
             precondition(frames == 2000 && exits == 0)
+            precondition(stats.grants == 1000 && stats.manualGrants == 1000 && stats.firstReports == 1000)
+            precondition(stats.grantTimes.reduce(0, +) == 1000 && stats.readyTimes.reduce(0, +) == 1000)
+            print("METRIC grants under 10/25ms or longer \(stats.grantTimes), ready under 10/35ms or longer \(stats.readyTimes)")
             print("PASS: 1000 IPC acquisitions, 2000 ordered reports and 1000 clean releases")
             return
         }
@@ -60,6 +89,7 @@ import Foundation
         precondition(control.active && now - start >= 5)
         wait(!control.active, until: start + 124)
         let duration = now - start
+        precondition(control.expired && stats.firstReports == 0)
         precondition(duration >= 120 && exits == 1 && control.lastAttempt?.contains("两分钟") == true)
         wait(control.isReady, until: now + 1)
         precondition(begin() == .exclusive && control.active)
@@ -69,6 +99,7 @@ import Foundation
         control.enabled = false
         wait(begin() == .ordinary, until: now + 2)
         precondition(!control.active && !control.isReady && exits == 1)
+        precondition(!control.expired && stats.readyTimes.reduce(0, +) == 2)
         print("PASS: no early idle exit, one safety release, shared ready and immediate reuse")
         print(String(format: "METRIC first_report_limit %.3f seconds", duration))
     }

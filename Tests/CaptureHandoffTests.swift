@@ -224,6 +224,8 @@ final class DesktopEdgeWatcher {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let controller = M240Controller(defaults: defaults)
+        let stats = M240Metrics()
+        controller.metrics = stats
         controller.enabled = true
         Device.pins = []
         Device.returns = []
@@ -247,6 +249,66 @@ final class DesktopEdgeWatcher {
         Device.mouseLocation = CGPoint(x: isLeft ? frame.minX : frame.maxX - 1, y: frame.midY)
         Device.position = CGPoint(x: isLeft ? bounds.minX : bounds.maxX - 1, y: bounds.midY)
         let entry = Device.position
+        if let (scenario, sign) = M240Hardware.reentry {
+            precondition(Device.screens().count == 2 && screen.id == 124)
+            if scenario == .localSeam {
+                capture.changed = { active in
+                    changes.append(active)
+                    if !active {
+                        let primary = Device.screens()[0].frame
+                        Device.mouseLocation.x = isLeft ? primary.minX : primary.maxX - 1
+                    }
+                }
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            let distance: CGFloat = scenario == .halfPoint ? 2.5 : 2
+            let prior = CGPoint(x: Device.mouseLocation.x - CGFloat(sign) * distance, y: frame.midY)
+            watcher.crossing.observe(prior, side: side, screens: Device.screens(), buttons: 0, time: now - 0.024)
+            watcher.crossing.observe(Device.mouseLocation, side: side, screens: Device.screens(), buttons: 0, time: now)
+            watcher.reached(watcher, screen)
+            func firstFrame(depth: CGFloat) -> Frame {
+                .desktop(.move(UInt16((isLeft ? 1439 - depth : depth).rounded()), 451))
+            }
+            precondition(session.frames.first == firstFrame(depth: 10 - distance))
+            waitFor(changes.count >= 2 && controller.isReady)
+            let inset: CGFloat
+            switch scenario {
+            case .orderedTail: inset = 2
+            case .inside: inset = 1
+            case .halfPoint: inset = 0.5
+            default: inset = 0
+            }
+            let destination = CGPoint(x: entry.x - CGFloat(sign) * inset, y: entry.y)
+            precondition(Device.returns == [destination] && Device.position == destination, mode)
+            switch scenario {
+            case .cancelled, .clipped, .halfPoint, .unstamped, .nudge:
+                waitFor(changes.count >= 3)
+                precondition(changes == [true, false, true] && controller.active && capture.engaged, mode)
+                precondition(Device.temporaryHide && Device.position == destination)
+                let depth = scenario == .unstamped || scenario == .nudge ? 0 : 10 - inset
+                precondition(session.frames.suffix(2) == [.leave, firstFrame(depth: depth)], mode)
+                capture.returnLocal()
+                precondition(changes == [true, false, true, false])
+                precondition(session.frames.filter { $0 == .leave }.count == 2)
+            default:
+                // The simulated listener dispatches at 6 ms. Keep polling
+                // beyond the worker's second direction check too.
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.060))
+                precondition(changes == [true, false] && controller.isReady, mode)
+                precondition(session.frames.filter { $0 == .leave }.count == 1 && session.frames.last == .leave)
+            }
+            precondition(!controller.active && !capture.engaged && failures.isEmpty)
+            precondition(stats.grants == changes.count / 2 && stats.starts == stats.grants)
+            precondition(stats.returns[.edge] == 1 && stats.manualStarts == 0)
+            if changes.count == 4 {
+                precondition(stats.returns[.escape] == 1)
+                let expected: M240Metrics.Estimate = scenario == .unstamped ? .noSamples : scenario == .nudge ? .reversed : .reentry
+                precondition(stats.estimates[expected] == 1)
+            }
+            precondition(!Device.temporaryHide && !Device.quartzHide && Device.pins.isEmpty && Device.currentPanel == nil)
+            capture.stop()
+            return
+        }
         if ["left", "right", "tail", "tailInputs", "ten", "tenLeft", "exactPush"].contains(mode) {
             // Two points left on A. Inject a real stamped shared packet
             // over the private socket, followed by exclusive reports.
@@ -328,6 +390,18 @@ final class DesktopEdgeWatcher {
         precondition(session.frames.filter { $0 == .leave }.count == 1 && session.frames.last == .leave)
         precondition(Device.pins.isEmpty && !Device.temporaryHide && !Device.quartzHide)
         if mode != "unplug" { precondition(failures.isEmpty) }
+        let expected: [String: M240Metrics.Return] = ["escape": .escape, "trackpad": .pointer,
+            "drift": .drift, "unplug": .worker, "settings": .configuration]
+        precondition(stats.returns == [expected[mode] ?? .edge: 1])
+        precondition(stats.grants == 1 && stats.starts == 1 && stats.grantTimes.reduce(0, +) == 1)
+        precondition(stats.suppressed == (mode == "tailInputs" ? 2 : 0))
+        if expected[mode] == nil {
+            precondition(stats.firstReports == 1 && stats.estimates[.unit] == 1 && stats.manualStarts == 0)
+            precondition(stats.gains == [0, 1, 0] && stats.overflow == (mode.hasPrefix("ten") ? [0, 1, 0] : [0, 0, 1]))
+        } else {
+            precondition(stats.firstReports == 0 && stats.manualGrants == 1 && stats.manualStarts == 1)
+            precondition(stats.estimates.isEmpty)
+        }
         capture.stop()
         precondition(!controller.isReady)
     }
@@ -354,6 +428,16 @@ final class DesktopEdgeWatcher {
             m240(.right, mode: "exactPush")
             print("PASS: exact seam return and immediate outward reentry from a stationary A cursor")
             print("PASS: 16 M240 sessions, real IPC, no overlay, temporary hide, 2+8 plus queued deltas, Esc, local takeover, unplug and settings")
+            for side: DesktopSide in [.left, .right] {
+                let outer = box.offsetBy(dx: side == .left ? -box.width : box.width, dy: 0)
+                Device.simulated = [CaptureScreen(id: 123, frame: box, bounds: box),
+                                    CaptureScreen(id: 124, frame: outer, bounds: outer)]
+                for scenario in M240Hardware.Reentry.allCases {
+                    m240(side, mode: side.rawValue + "." + scenario.rawValue)
+                }
+            }
+            print("PASS: opt-in grant vs stream, first report, return reasons, ignored inputs and reentry counters")
+            print("PASS: 30 two-display returns, sub-poll reversals, ordered, cancelled and clipped tails, half-point and unstamped reentry, idle and stale guards")
             precondition(!NSApp.isActive)
             return
         }
