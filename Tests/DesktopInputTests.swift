@@ -27,6 +27,7 @@ struct DesktopInputTests {
         m240NaturalEntries(.right)
         m240RoundTrips()
         m240ButtonsAndWheel()
+        dragAndClick()
         m240InputBounds()
         m240GestureTiming()
         m240Coalescing()
@@ -685,6 +686,81 @@ struct DesktopInputTests {
         precondition(send(0, 2.002, wheel: -1) == [.desktop(.move(40, 450)), .desktop(.scroll(-12, 0))])
         precondition(s.handle(flags, now: 2.003).isEmpty)
         print("PASS: M240 modifiers, click counts, simultaneous button changes and wheel ordering")
+    }
+
+    static func dragAndClick() {
+        // T114-03. The first five reports can arrive in a single drain.
+        // Both the outward movement and the return must precede mouse-up.
+        for side in [DesktopSide.left, .right] {
+            let sign = side == .left ? -1 : 1
+            func point(_ depth: Int) -> Frame {
+                .desktop(.move(UInt16(side == .left ? 1439 - depth : depth), 450))
+            }
+            for adaptive in [false, true] {
+                for delayed in [false, true] {
+                    for id: UInt8 in 0...2 {
+                        let mask: UInt8 = 1 << id
+                        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 32, side: side,
+                                              entry: .edge(overflow: 40, remainingY: 0, gain: 1))
+                        if adaptive { s.followSpeed(M240SpeedProfile()) }
+                        _ = s.begin([])
+                        func send(_ ms: Int, _ dx: Int, _ buttons: UInt8) -> [Frame] {
+                            let t = 32 + Double(ms) / 1000
+                            return s.handleM240(dx: dx * sign, dy: 0, buttons: buttons, wheel: 0,
+                                                now: delayed ? max(t, 32.072) : t, sampledAt: t)
+                        }
+                        precondition(send(8, 1, 0) == [point(41)])
+                        precondition(send(16, 0, mask) == [.desktop(.button(id, true, 1))])
+                        let outward = send(24, 12, mask)
+                        let back = send(32, -12, mask)
+                        let release = send(40, 0, 0)
+                        precondition(outward.isEmpty == delayed)
+                        precondition(outward + back + release == [
+                            point(53), point(adaptive ? 39 : 41), .desktop(.button(id, false, 1))])
+                        precondition(!s.movePending && !s.closed)
+                        precondition(send(160, 0, mask) == [.desktop(.button(id, true, 1))])
+                        precondition(send(176, 0, 0) == [.desktop(.button(id, false, 1))])
+                    }
+                }
+            }
+        }
+
+        // Coalesce a straight drag as usual. Its reversal can share the release report.
+        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
+        _ = s.begin([])
+        func batch(_ dx: Int, _ mask: UInt8) -> [Frame] {
+            s.handleM240(dx: dx, dy: 0, buttons: mask, wheel: 0, now: 1)
+        }
+        precondition(batch(1, 1) == [.desktop(.move(21, 450)), .desktop(.button(0, true, 1))])
+        precondition(batch(9, 1).isEmpty && batch(1, 1).isEmpty)
+        precondition(batch(-10, 0) == [
+            .desktop(.move(31, 450)), .desktop(.move(21, 450)), .desktop(.button(0, false, 1))])
+        precondition(batch(0, 1) == [.desktop(.button(0, true, 1))])
+        // A right click must not erase the left drag's origin or its path.
+        precondition(batch(0, 3) == [.desktop(.button(1, true, 1))])
+        precondition(batch(0, 1) == [.desktop(.button(1, false, 1))])
+        precondition(batch(12, 1).isEmpty)
+        precondition(batch(-12, 0) == [
+            .desktop(.move(33, 450)), .desktop(.move(21, 450)), .desktop(.button(0, false, 1))])
+
+        // AppKit uses the same four-point box before rounding. Keep the
+        // existing down/up count even when a second press becomes a drag.
+        for dy: CGFloat in [4, 4.25] {
+            var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
+            _ = stream.begin([])
+            _ = stream.handle(mouse(.leftMouseDown), now: 1)
+            _ = stream.handle(mouse(.leftMouseUp), now: 1.01)
+            precondition(stream.handle(mouse(.leftMouseDown), now: 1.02) == [.desktop(.button(0, true, 2))])
+            _ = stream.move(dx: 4, dy: dy, now: 1.03)
+            _ = stream.move(dx: -4, dy: -dy, now: 1.04)
+            precondition(stream.handle(mouse(.leftMouseUp), now: 1.05) == [.desktop(.button(0, false, 2))])
+            // Free movement between clicks cannot retroactively turn a tap into a drag.
+            _ = stream.move(dx: 20, dy: 0, now: 1.06)
+            _ = stream.move(dx: -20, dy: 0, now: 1.07)
+            let count: UInt8 = dy > 4 ? 1 : 3
+            precondition(stream.handle(mouse(.leftMouseDown), now: 1.08) == [.desktop(.button(0, true, count))])
+        }
+        print("PASS: drag reversals preserve motion and break click sequences beyond the four-point box")
     }
 
     static func m240InputBounds() {

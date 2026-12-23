@@ -153,9 +153,21 @@ struct DesktopStream {
     private var approach: (start: CGFloat, time: TimeInterval)?
     private(set) var returnOverflow: CGFloat?
     private var remainingY: CGFloat = 0
-    private var buttons = [UInt8: UInt8]() // held button -> click count
+    private var buttons = [UInt8: Click]() // each hold has its own drag origin
     private var lastM240Time: (delivery: TimeInterval, sample: TimeInterval)?
-    private var click: (id: UInt8, x: CGFloat, y: CGFloat, time: TimeInterval, count: UInt8)?
+    private struct Click {
+        enum Motion { case tap, pendingDrag, sentDrag }
+        let id: UInt8
+        let x, y: CGFloat
+        let time: TimeInterval
+        let count: UInt8
+        var motion = Motion.tap
+
+        func contains(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            abs(x - self.x) <= 4 && abs(y - self.y) <= 4
+        }
+    }
+    private var click: Click?
     private var keyDownModifiers = [UInt16: UInt8]()
     private var modifiers: UInt8 = 0
     private var pending: Frame?
@@ -220,6 +232,9 @@ struct DesktopStream {
     mutating func flush(now: TimeInterval) -> [Frame] {
         guard !closed, let pending else { return [] }
         self.pending = nil
+        for press in buttons.values where press.motion == .pendingDrag {
+            buttons[press.id]?.motion = .sentDrag
+        }
         guard last != pending else { return [] }
         last = pending
         lastSent = now
@@ -286,6 +301,19 @@ struct DesktopStream {
             return [.leave]
         }
         y = min(size.height - 1, max(0, y + dy))
+        // Check every held sample, including movement in the release report.
+        // Preserve one outside point if a whole drag folds back into the
+        // click area before the normal coalescing timer can send it.
+        if !buttons.isEmpty {
+            let folded = buttons.values.contains { $0.motion == .pendingDrag && $0.contains(x, y) }
+            // Flush the previous point before testing the new one. A second
+            // button may be leaving its own click area on this same report.
+            let frames = folded ? flush(now: now) : []
+            for press in buttons.values where press.motion == .tap && !press.contains(x, y) {
+                buttons[press.id]?.motion = .pendingDrag
+            }
+            if folded { pending = position; return frames }
+        }
         pending = position
         return now >= lastSent + Self.moveInterval ? flush(now: now) : []
     }
@@ -343,16 +371,17 @@ struct DesktopStream {
         // A's pointer is stationary. Compare B's coordinates for clicks.
         var count: UInt8 = 1
         if down {
-            if let click, click.id == id,
-               Self.timely(now, since: click.time, within: doubleClickInterval, exclusive: flags == nil),
-               abs(x - click.x) <= 4, abs(y - click.y) <= 4 {
+            if let click, click.id == id, click.motion == .tap, click.contains(x, y),
+               Self.timely(now, since: click.time, within: doubleClickInterval, exclusive: flags == nil) {
                 count = min(3, click.count + 1)
             }
-            click = (id, x, y, now, count)
-            buttons[id] = count
-        } else {
-            let heldCount = buttons.removeValue(forKey: id) ?? 1
-            count = flags == nil || click?.id == id ? heldCount : 1
+            let press = Click(id: id, x: x, y: y, time: now, count: count)
+            click = press
+            buttons[id] = press
+        } else if let held = buttons.removeValue(forKey: id) {
+            // Only the most recent press can seed the next click sequence.
+            if click?.id == id { click = held }
+            count = flags == nil || click?.id == id ? held.count : 1
         }
         frames.append(.desktop(.button(id, down, count)))
     }
