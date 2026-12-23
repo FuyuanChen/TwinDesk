@@ -1,0 +1,165 @@
+{
+  "tested_commit": "957bff166d97530388856eaf7f40506755f1eec0",
+  "observation": "Local filter episodes only. No peer receipt or round-trip counter. See M240-1.1.0-MacA-Validation.md.",
+  "observer": {
+    "t": 600.01,
+    "complete_filter_intervals": 39,
+    "distinct_workers": 6,
+    "polls": 40763,
+    "unavailable": 0,
+    "unfinished": false,
+    "worst_poll_ms": 84.6
+  },
+  "common_to_rows": {
+    "anchored": true,
+    "initial_workers": 1,
+    "gaps": 0,
+    "front_app_changed": false,
+    "front_window_changed": false,
+    "ordinary_panel_seen": false
+  },
+  "columns": [
+    "n",
+    "group",
+    "filter_ms",
+    "position_samples",
+    "max_drift_pt",
+    "window_checks",
+    "single_client_checks",
+    "same_workers",
+    "left_edge_to_filter_ms",
+    "first_post_filter_inset_pt"
+  ],
+  "episodes": [
+    [1, "no_button", 1089.5, 75, 0.0, 11, 11, true, null, null],
+    [2, "no_button", 2217.1, 151, 0.0, 21, 21, true, null, null],
+    [3, "no_button", 2659.9, 180, 0.0, 26, 26, true, null, null],
+    [4, "no_button", 1161.9, 79, 0.0, 11, 11, true, null, null],
+    [5, "no_button", 573.2, 39, 0.0, 6, 6, true, 0.0, 10.0],
+    [6, "no_button", 926.8, 63, 0.0, 9, 9, true, 0.0, 2.0],
+    [7, "no_button", 577.2, 39, 0.0, 6, 6, true, 0.0, 48.0],
+    [8, "no_button", 407.8, 28, 0.0, 4, 4, true, 0.0, 20.0],
+    [9, "no_button", 382.4, 26, 0.0, 4, 4, true, 10.4, 0.0],
+    [10, "no_button", 397.9, 27, 0.0, 4, 4, true, 10.4, 10.0],
+    [11, "no_button", 357.8, 25, 0.0, 4, 4, true, 10.4, 24.0],
+    [12, "no_button", 324.4, 22, 0.0, 4, 4, true, 10.4, 0.0],
+    [13, "no_button", 603.8, 41, 0.0, 6, 6, true, 20.1, 0.0],
+    [14, "no_button", 635.8, 43, 0.0, 7, 7, true, 10.4, 22.0],
+    [15, "no_button", 691.0, 47, 0.0, 7, 7, true, 10.4, 9.0],
+    [16, "no_button", 341.7, 23, 0.0, 4, 4, true, 8.4, 14.0],
+    [17, "no_button", 1345.8, 91, 0.0, 13, 13, true, 9.8, 4.0],
+    [18, "no_button", 426.2, 29, 0.0, 5, 5, true, 0.0, 41.0],
+    [19, "no_button", 608.6, 41, 0.0, 6, 6, true, 10.4, 41.0],
+    [20, "no_button", 423.0, 29, 0.0, 5, 5, true, 0.0, 23.0],
+    [21, "no_button", 483.4, 33, 0.0, 5, 5, true, 0.0, 39.0],
+    [22, "no_button", 569.0, 38, 0.0, 6, 6, true, 10.4, 12.0],
+    [23, "no_button", 423.0, 28, 0.0, 4, 4, true, 9.5, 39.0],
+    [24, "no_button", 737.5, 51, 0.0, 7, 7, true, 0.0, 27.0],
+    [25, "no_button", 300.7, 20, 0.0, 3, 3, true, 8.4, 17.0],
+    [26, "no_button", 269.1, 18, 0.0, 3, 3, true, 0.0, 95.0],
+    [27, "no_button", 226.3, 15, 0.0, 3, 3, true, 8.5, 29.0],
+    [28, "no_button", 274.7, 19, 0.0, 3, 3, true, 9.3, 69.0],
+    [29, "no_button", 1293.1, 89, 0.0, 13, 13, true, 0.0, 66.0],
+    [30, "no_button", 367.4, 25, 0.0, 4, 4, true, 10.4, 31.0],
+    [31, "no_button", 624.9, 42, 0.0, 6, 6, true, 9.2, 62.0],
+    [32, "no_button", 475.7, 33, 0.0, 5, 5, true, 10.4, 20.0],
+    [33, "no_button", 577.7, 39, 0.0, 6, 6, true, 20.3, 11.0],
+    [34, "button", 2535.4, 174, 0.0, 24, 24, true, null, null],
+    [35, "button", 6432.7, 437, 0.0, 61, 61, true, null, null],
+    [36, "worker_exit", 1462.0, 96, 0.0, 14, 12, false, null, null],
+    [37, "app_escape", 491.6, 34, 0.0, 5, 5, false, null, null],
+    [38, "idle", 5055.7, 346, 0.0, 49, 49, false, null, null],
+    [39, "idle_visibility", 5121.4, 348, 0.0, 49, 49, false, null, null]
+  ],
+  "performance_columns": [
+    "n",
+    "min",
+    "median",
+    "p95_nearest_rank",
+    "max"
+  ],
+  "performance": {
+    "all": {
+      "ps_cpu": [
+        299,
+        0.0,
+        1.0,
+        6.4,
+        18.2
+      ],
+      "rss": [
+        299,
+        122.92,
+        137.16,
+        146.94,
+        148.39
+      ]
+    },
+    "startup_0_to_40s": {
+      "ps_cpu": [
+        20,
+        0.5,
+        0.6,
+        1.2,
+        1.3
+      ],
+      "rss": [
+        20,
+        146.88,
+        146.94,
+        146.94,
+        146.94
+      ]
+    },
+    "filter_on": {
+      "ps_cpu": [
+        21,
+        1.0,
+        4.6,
+        10.2,
+        10.8
+      ],
+      "rss": [
+        21,
+        133.89,
+        138.78,
+        148.38,
+        148.39
+      ]
+    },
+    "filter_on_first_33": {
+      "ps_cpu": [
+        10,
+        1.9,
+        6.75,
+        10.8,
+        10.8
+      ],
+      "rss": [
+        10,
+        144.22,
+        145.445,
+        148.39,
+        148.39
+      ]
+    }
+  },
+  "worker_exit_once": {
+    "episode": 36,
+    "pre_signal_observed_active_ms": 1198.6,
+    "first_observation_ms_after_signal": {
+      "original_worker_absent": 0.4,
+      "zero_matching_clients": 0.7,
+      "filter_off": 248.2,
+      "replacement_worker": 5274.9,
+      "two_clients_filter_off": 5301.9
+    },
+    "same_main_process": true
+  },
+  "deprecated_cursor_flag": {
+    "episode": 39,
+    "filter_on_checks": 285,
+    "visible_true": 285,
+    "visual_result": "unverified"
+  }
+}
