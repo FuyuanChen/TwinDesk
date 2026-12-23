@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import IOKit.hid
 import IOKit.hidsystem
 
@@ -26,7 +27,8 @@ enum Registry {
         return result.sorted { $0.id < $1.id }
     }
 
-    // Inventory never opens a device or reads reports, names or serial numbers.
+    // Only static interface metadata, including a model name and the layout
+    // descriptor. Never read actual reports, device addresses or serials.
     static func describe(_ service: io_service_t) -> Candidate? {
         func property(_ key: String) -> Any? {
             IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
@@ -40,17 +42,39 @@ enum Registry {
         var number: UInt64 = 0
         guard IORegistryEntryGetRegistryEntryID(service, &number) == KERN_SUCCESS else { return nil }
         let bus = property(kIOHIDTransportKey) as? String ?? "unknown"
-        let virtual = IOObjectConformsTo(service, "IOHIDUserDevice") != 0 ||
-                      (property("VirtualHIDDevice") as? NSNumber)?.boolValue == true ||
+        let userDevice = IOObjectConformsTo(service, "IOHIDUserDevice") != 0
+        let virtualFlag = (property("HIDVirtualDevice") as? NSNumber)?.boolValue
+        let virtual = virtualFlag == true || (property("VirtualHIDDevice") as? NSNumber)?.boolValue == true ||
                       (property("VirtualDevice") as? NSNumber)?.boolValue == true
+        var identity: M240Identity?
+        if mouse, userDevice, !virtual, bus == "Bluetooth Low Energy",
+           let vendor = property(kIOHIDVendorIDKey) as? Int, vendor == 0x046d,
+           let model = property(kIOHIDProductIDKey) as? Int, model == 0xb03b,
+           let data = property(kIOHIDReportDescriptorKey) as? Data, data.count == 110 {
+            identity = M240Identity(
+                manufacturer: property(kIOHIDManufacturerKey) as? String ?? "",
+                product: property(kIOHIDProductKey) as? String ?? "",
+                vendor: vendor, model: model, vendorSource: property("VendorIDSource") as? Int ?? -1,
+                virtualFlag: virtualFlag, privileged: (property("Privileged") as? NSNumber)?.boolValue == true,
+                requiresTCC: (property("RequiresTCCAuthorization") as? NSNumber)?.boolValue == true,
+                descriptorSHA256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())
+        }
         return Candidate(id: number, bus: bus, builtIn: (property(kIOHIDBuiltInKey) as? NSNumber)?.boolValue == true,
-                         isVirtual: virtual, primaryMouse: mouse, pairs: pairs)
+                         isVirtual: virtual, primaryMouse: mouse, pairs: pairs, userDevice: userDevice, identity: identity)
+    }
+
+    static func requireSingleTarget(_ id: UInt64) throws {
+        let targets = try devices().filter { $0.isM240 }
+        guard targets.count == 1, targets.first?.id == id else {
+            throw Failure("expected exactly one matching LOGI M240 B with the selected current ID")
+        }
     }
 
     static func describeElement(_ element: IOHIDElement) -> MouseElement {
         let t = IOHIDElementGetType(element).rawValue
         return MouseElement(page: Int(IOHIDElementGetUsagePage(element)), usage: Int(IOHIDElementGetUsage(element)),
-                            relative: IOHIDElementIsRelative(element), input: (1...4).contains(t))
+                            relative: IOHIDElementIsRelative(element), input: (1...4).contains(t),
+                            reportID: Int(IOHIDElementGetReportID(element)), bits: Int(IOHIDElementGetReportSize(element)))
     }
 }
 
@@ -63,6 +87,7 @@ func hex(_ status: IOReturn) -> String { String(format: "0x%08x", UInt32(bitPatt
 
 final class ExclusiveMouse {
     private let device: IOHIDDevice
+    private let registryID: UInt64
     private let flags = IOOptionBits(kIOHIDOptionsTypeSeizeDevice)
     private var claimed = false
     private weak var trial: Trial?
@@ -76,7 +101,8 @@ final class ExclusiveMouse {
         defer { IOObjectRelease(service) }
         guard IOObjectConformsTo(service, "IOHIDDevice") != 0,
               let candidate = Registry.describe(service), candidate.id == id else { throw Failure("not a mouse") }
-        if let reason = candidate.rejection { throw Failure("refused: " + reason) }
+        guard candidate.isM240 else { throw Failure("refused: " + (candidate.rejection ?? "not M240 B")) }
+        try Registry.requireSingleTarget(id)
         guard Registry.listenAccess == "granted" else {
             throw Failure("input monitoring unavailable; no permission requested")
         }
@@ -85,15 +111,21 @@ final class ExclusiveMouse {
               !IOHIDDeviceConformsTo(mouse, 1, 7),
               let list = IOHIDDeviceCopyMatchingElements(mouse, nil, 0) as? [IOHIDElement],
               !list.contains(where: { Registry.describeElement($0).axis != nil && IOHIDElementIsVirtual($0) }),
-              MouseElement.eligible(list.map(Registry.describeElement)) else {
-            throw Failure("device is not a dedicated relative X/Y mouse")
+              MouseElement.m240Eligible(list.map(Registry.describeElement)) else {
+            throw Failure("the M240 B relative X/Y element check failed")
         }
+        registryID = id
         device = mouse
+    }
+
+    func revalidate() throws {
+        try Registry.requireSingleTarget(registryID)
+        guard Registry.listenAccess == "granted" else { throw Failure("input monitoring no longer granted") }
     }
 
     func open(for trial: Trial) -> Bool {
         precondition(Thread.isMainThread)
-        guard !claimed, openCode == nil else { return false }
+        guard !claimed, openCode == nil, Registry.listenAccess == "granted" else { return false }
         let rc = IOHIDDeviceOpen(device, flags)
         openCode = rc
         guard rc == kIOReturnSuccess else { return false }
@@ -101,7 +133,8 @@ final class ExclusiveMouse {
         self.trial = trial
         let ctx = Unmanaged.passUnretained(self).toOpaque()
         let filters = [0x30, 0x31].map {
-            [kIOHIDElementUsagePageKey as String: 1, kIOHIDElementUsageKey as String: $0]
+            [kIOHIDElementUsagePageKey as String: 1, kIOHIDElementUsageKey as String: $0,
+             kIOHIDElementReportIDKey as String: 2]
         }
         IOHIDDeviceSetInputValueMatchingMultiple(device, filters as CFArray)
         IOHIDDeviceRegisterRemovalCallback(device, { context, _, _ in
@@ -114,7 +147,7 @@ final class ExclusiveMouse {
             guard let session = driver.trial else { return }
             guard result == kIOReturnSuccess else { session.stop(.inputError); return }
             guard IOHIDValueGetLength(value) <= MemoryLayout<Int>.size,
-                  let axis = Registry.describeElement(IOHIDValueGetElement(value)).axis else { return }
+                  let axis = Registry.describeElement(IOHIDValueGetElement(value)).m240Axis else { return }
             session.receive(axis, by: IOHIDValueGetIntegerValue(value), now: ProcessInfo.processInfo.systemUptime)
         }, ctx)
         IOHIDDeviceScheduleWithRunLoop(device, CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue)

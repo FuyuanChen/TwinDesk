@@ -49,6 +49,85 @@ import Foundation
         print("PASS: dedicated pointer classification, mixed, internal, virtual, non-relative and unknown inputs rejected")
     }
 
+    static func m240Identity() {
+        let identity = M240Identity(
+            manufacturer: "Logitech", product: "LOGI M240 B", vendor: 0x046d, model: 0xb03b,
+            vendorSource: 2, virtualFlag: false, privileged: true, requiresTCC: true,
+            descriptorSHA256: "790abdbb649ef582e4e77f5a5c4e70aaae1c5f2333645bb8567697c2317d01b7")
+        let device = Candidate(id: 7, bus: "Bluetooth Low Energy", builtIn: false, isVirtual: false,
+                               primaryMouse: true, pairs: [(0xff43, 0x0202), (1, 1), (1, 2)],
+                               userDevice: true, identity: identity)
+        precondition(identity.matches && device.isM240 && device.rejection == nil)
+
+        func reject(_ change: (inout Candidate) -> Void) {
+            var other = device
+            change(&other)
+            precondition(!other.isM240 && other.rejection != nil)
+        }
+        func rejectIdentity(_ change: (inout M240Identity) -> Void) {
+            var other = identity
+            change(&other)
+            precondition(!other.matches)
+            reject { $0.identity = other }
+        }
+        rejectIdentity { $0.manufacturer = "Other" }
+        rejectIdentity { $0.product = "LOGI M240" }
+        rejectIdentity { $0.vendor += 1 }
+        rejectIdentity { $0.model += 1 }
+        rejectIdentity { $0.vendorSource = 1 }
+        rejectIdentity { $0.virtualFlag = true }
+        rejectIdentity { $0.virtualFlag = nil }
+        rejectIdentity { $0.privileged = false }
+        rejectIdentity { $0.requiresTCC = false }
+        rejectIdentity { $0.descriptorSHA256 = String($0.descriptorSHA256.dropLast()) + "6" }
+        reject { $0.identity = nil }
+        reject { $0.userDevice = false }
+        reject { $0.isVirtual = true }
+        reject { $0.builtIn = true }
+        reject { $0.id = 0 }
+        reject { $0.primaryMouse = false }
+        for bus in ["BluetoothLowEnergy", "Bluetooth", "USB"] { reject { $0.bus = bus } }
+        reject { $0.pairs = [(1, 2), (1, 1)] }
+        reject { $0.pairs[0] = (0xff43, 0x0203) }
+        reject { $0.pairs[1] = (1, 2) }
+        reject { $0.pairs[2] = (1, 6) }
+        reject { $0.pairs.append((1, 6)) }
+        print("PASS: M240 BLE identity, descriptor, virtual flags and exact usage collections")
+    }
+
+    static func m240Reports() {
+        func element(_ page: Int, _ usage: Int, _ bits: Int, report: Int = 2,
+                     relative: Bool = true, input: Bool = true) -> MouseElement {
+            MouseElement(page: page, usage: usage, relative: relative, input: input, reportID: report, bits: bits)
+        }
+        let x = element(1, 0x30, 12), y = element(1, 0x31, 12)
+        let buttons = (1...3).map { element(9, $0, 1, relative: false) }
+        let wheel = element(1, 0x38, 8)
+        precondition(x.m240Axis == .x && y.m240Axis == .y)
+        for usage in [2, 0xffff, Int(UInt32.max), -1] {
+            let vendor = element(0xff43, usage, 8, report: 17, relative: false)
+            let ignored = buttons + [wheel, vendor]
+            precondition(ignored.allSatisfy { $0.m240Axis == nil })
+            precondition(MouseElement.m240Eligible([x, y] + ignored))
+        }
+        for badX in [element(1, 0x30, 12, report: 17), element(1, 0x30, 16),
+                     element(1, 0x32, 12), element(7, 0x30, 12),
+                     element(1, 0x30, 12, relative: false), element(1, 0x30, 12, input: false)] {
+            precondition(badX.m240Axis == nil && !MouseElement.m240Eligible([badX, y]))
+        }
+        for axes in [[x], [y], [x, x, y], [x, y, y]] { precondition(!MouseElement.m240Eligible(axes)) }
+        for extra in [element(7, 4, 1, relative: false), element(9, 4, 1, relative: false),
+                      element(9, 1, 2, relative: false), element(9, 1, 1),
+                      element(9, 1, 1, report: 17, relative: false),
+                      element(1, 0x38, 12), element(1, 0x38, 8, relative: false),
+                      element(1, 0x38, 8, report: 17), element(12, 0x238, 8),
+                      element(0xff43, 2, 8, relative: false), element(0xff43, 2, 8, report: 17),
+                      element(0xff43, 3, 8, report: 17, relative: false)] {
+            precondition(extra.m240Axis == nil && !MouseElement.m240Eligible([x, y, extra]))
+        }
+        print("PASS: M240 report 2 axes, buttons, wheel and non-motion vendor report 17")
+    }
+
     static func trial(_ edge: StartEdge = .now) -> Trial {
         Trial(edge: edge, initial: sample(), now: 0, seconds: 4)!
     }
@@ -245,6 +324,8 @@ import Foundation
 
     static func main() {
         eligibility()
+        m240Identity()
+        m240Reports()
         lifecycle()
         motion()
         visualCounterexample()

@@ -1,0 +1,66 @@
+Pointer Lab 0.1.1 (2) · macOS 26.6.2 (25G83) · 2026-12-23 CST
+HIDProbe SHA-256 6782823c96323d1565251066b218832163cf327d8d058671f216803076b4e90c
+应用控制台摘录。已省略本次连接的临时 registryID。
+
+[inventory]
+input_monitoring=granted mouse_interfaces=2
+EXCLUDED bus=FIFO reason=built-in
+CANDIDATE profile=M240B registryID=<omitted> element_check=pending
+external_candidates=1 opens=0
+probe_exit=0
+
+[preflight]
+profile=M240B element_check=passed input_monitoring=granted opens=0 callbacks=0
+probe_exit=0
+
+[watchdog-test]
+PROBE_GUARD_START
+guard_start=true cancelled=false exit_signal=9
+PASS: stopped test child reaped by parent; physical device recovery unverified
+probe_exit=0
+
+[focus-check]
+PASS preview_frames=34 nonactivating=true synthetic_motion_only=true hid_opens=0 system_cursor=untouched
+probe_exit=0
+
+[01 · now 4 none]
+ARMED edge=now duration=4s method=none priority=background
+PROBE_GUARD_START
+mode=hardware open=0x00000000 close=0x00000000 open_ms=6.02
+stop=expired xy_values=389 travel_counts=3781.0 checks=659 max_drift_pt=0.0 unchanged_focus=true
+up_observed=true down_observed=true overshoot_counts=0.0
+hide=none restore_request_ok=true screen_visibility=UNVERIFIED post_release_motion=UNVERIFIED
+OBSERVED: relative input and stable sampled A coordinates. Independent optical evidence required.
+probe_exit=0
+
+[02 · now 6 until]
+ARMED edge=now duration=6s method=until priority=background
+PROBE_GUARD_START
+mode=hardware open=0x00000000 close=0x00000000 open_ms=2.32
+stop=expired xy_values=773 travel_counts=11787.0 checks=961 max_drift_pt=0.0 unchanged_focus=true
+up_observed=true down_observed=true overshoot_counts=0.0
+hide=untilRequested restore_request_ok=true screen_visibility=UNVERIFIED post_release_motion=UNVERIFIED
+OBSERVED: relative input and stable sampled A coordinates. Independent optical evidence required.
+probe_exit=0
+
+[03 · now 6 quartz]
+ARMED edge=now duration=6s method=quartz priority=background
+PROBE_GUARD_START
+mode=hardware open=0x00000000 close=0x00000000 open_ms=2.51
+stop=expired xy_values=596 travel_counts=3872.0 checks=955 max_drift_pt=0.0 unchanged_focus=true
+up_observed=true down_observed=true overshoot_counts=0.0
+hide=quartzAccepted restore_request_ok=true screen_visibility=UNVERIFIED post_release_motion=UNVERIFIED
+OBSERVED: relative input and stable sampled A coordinates. Independent optical evidence required.
+probe_exit=0
+
+[04 · now 6 until · 工作子进程强制退出，前两行与末行为外部观测]
+verified_child=true panel_visible=true cursor_stable_before=true signal=9 panel_to_signal_ms=2972.2
+first_position_change_ms=6.4 child_gone_observed_ms=6.4
+ARMED edge=now duration=6s method=until priority=background
+PROBE_GUARD_START
+STOP worker interrupted, physical recovery UNVERIFIED
+probe_exit=125
+supervisor_observed_abnormal_exit=True
+
+[测试结束后的进程检查]
+Pointer Lab exclusive processes remaining: 0 total HIDProbe processes: 0

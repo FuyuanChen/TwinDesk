@@ -5,12 +5,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 app="$PWD/build/Pointer Lab.app"
 case "${1:-}" in
-    inventory|focus-check|demo|watchdog-test|seize) ;;
+    inventory|preflight|focus-check|demo|watchdog-test|seize) ;;
     sandbox-inventory)
         [[ "$#" == 2 && ( "$2" == Sandbox || "$2" == SandboxDevices ) ]] || exit 64
         app="$PWD/build/sandbox/$2.app"
         set -- inventory ;;
-    *) echo 'Usage: ./probe.sh inventory | demo | focus-check | watchdog-test | seize ID EDGE SECONDS MODE' >&2; exit 64 ;;
+    *) echo 'Usage: ./probe.sh inventory | preflight | demo | focus-check | watchdog-test | seize ID EDGE SECONDS MODE' >&2; exit 64 ;;
 esac
 test -x "$app/Contents/MacOS/HIDProbe" || { echo 'Build the application first.' >&2; exit 66; }
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pointer-lab.XXXXXXXX")"

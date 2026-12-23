@@ -1,6 +1,29 @@
 import CoreGraphics
 import Foundation
 
+// The Bluetooth stack on this Mac exposes the physical M240 as a user-space
+// HID service. That fact alone does not identify a physical device. Fail closed
+// unless the OS metadata *and* the exact report layout agree. Never persist a
+// Bluetooth address, serial number or per-connection registry ID.
+struct M240Identity {
+    var manufacturer: String
+    var product: String
+    var vendor: Int
+    var model: Int
+    var vendorSource: Int
+    var virtualFlag: Bool?
+    var privileged: Bool
+    var requiresTCC: Bool
+    var descriptorSHA256: String
+
+    var matches: Bool {
+        manufacturer == "Logitech" && product == "LOGI M240 B" &&
+        vendor == 0x046d && model == 0xb03b && vendorSource == 2 &&
+        virtualFlag == false && privileged && requiresTCC &&
+        descriptorSHA256 == "790abdbb649ef582e4e77f5a5c4e70aaae1c5f2333645bb8567697c2317d01b7"
+    }
+}
+
 // Registry metadata is checked before creating an IOHIDDevice. A second
 // check examines its actual elements before any exclusive request.
 struct Candidate {
@@ -10,10 +33,23 @@ struct Candidate {
     var isVirtual: Bool
     var primaryMouse: Bool
     var pairs: [(Int, Int)]
+    var userDevice = false
+    var identity: M240Identity? = nil
+
+    var isM240: Bool {
+        guard id != 0, !builtIn, !isVirtual, userDevice, primaryMouse,
+              bus == "Bluetooth Low Energy", identity?.matches == true else { return false }
+        let required = [(1, 2), (1, 1), (0xff43, 0x0202)]
+        return pairs.count == required.count && required.allSatisfy { expected in
+            pairs.contains { $0 == expected }
+        }
+    }
 
     var rejection: String? {
         if builtIn { return "built-in" }
         if isVirtual { return "virtual" }
+        if isM240 { return nil }
+        if userDevice { return "unverified-user-device" }
         guard ["USB", "Bluetooth", "BluetoothLowEnergy"].contains(bus) else { return "transport" }
         guard id != 0, primaryMouse, pairs.contains(where: { $0 == (1, 2) }) else { return "unclassified" }
         // A dedicated pointer interface only. Do not open a receiver with
@@ -29,6 +65,8 @@ struct MouseElement {
     let usage: Int
     let relative: Bool
     let input: Bool
+    var reportID = 0
+    var bits = 0
     var axis: Axis? {
         guard input, relative, page == 1 else { return nil }
         switch usage {
@@ -49,6 +87,32 @@ struct MouseElement {
             }
         }
         return x && y
+    }
+
+    var m240Axis: Axis? {
+        guard reportID == 2, bits == 12 else { return nil }
+        return axis
+    }
+
+    // This check is only called after the exact descriptor and usage-pair
+    // check. Never register an input filter for report 17 (vendor data).
+    static func m240Eligible(_ elements: [MouseElement]) -> Bool {
+        var x = 0, y = 0
+        for e in elements where e.input {
+            if let axis = e.m240Axis {
+                if axis == .x { x += 1 } else { y += 1 }
+            } else if e.reportID == 2, e.page == 9, (1...3).contains(e.usage), e.bits == 1, !e.relative {
+                continue
+            } else if e.reportID == 2, e.page == 1, e.usage == 0x38, e.relative, e.bits == 8 {
+                continue
+            } else if e.reportID == 17, e.page == 0xff43, !e.relative,
+                      [2, 0xffff, Int(UInt32.max), -1].contains(e.usage) {
+                continue
+            } else {
+                return false
+            }
+        }
+        return x == 1 && y == 1
     }
 }
 

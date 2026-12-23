@@ -4,7 +4,7 @@ import Foundation
 @main
 struct Probe {
     static let help = """
-    HIDProbe inventory
+    HIDProbe inventory | preflight
     HIDProbe focus-check | demo | watchdog-test
     HIDProbe seize <registryID> <left|right|now> <1...10 seconds> <none|until|quartz>
     Only 'seize' can exclusively open the specified external mouse. Use a spare
@@ -20,18 +20,31 @@ struct Probe {
     }
 
     static func run(_ args: [String]) throws -> Int32 {
-        switch args.first ?? "demo" {
+        if args.isEmpty || (args.count == 1 && args[0].hasPrefix("-psn_")) {
+            return Setup.run()
+        }
+        switch args.first {
         case "inventory" where args.count == 1:
             let devices = try Registry.devices()
             print("input_monitoring=\(Registry.listenAccess) mouse_interfaces=\(devices.count)")
             for d in devices {
-                if let reject = d.rejection {
-                    print("EXCLUDED bus=\(d.bus) reason=\(reject)")
+                if !d.isM240 {
+                    print("EXCLUDED bus=\(d.bus) reason=\(d.rejection ?? "other-model")")
                 } else {
-                    print("CANDIDATE bus=\(d.bus) registryID=0x\(String(d.id, radix: 16)) element_check=pending")
+                    print("CANDIDATE profile=M240B registryID=0x\(String(d.id, radix: 16)) element_check=pending")
                 }
             }
-            print("external_candidates=\(devices.filter { $0.rejection == nil }.count) opens=0")
+            print("external_candidates=\(devices.filter { $0.isM240 }.count) opens=0")
+            return 0
+        case "preflight" where args.count == 1:
+            // No IOHIDDeviceOpen, input callbacks, cursor changes or trial.
+            let matches = try Registry.devices().filter { $0.isM240 }
+            guard matches.count == 1, let target = matches.first else {
+                throw Failure("expected one LOGI M240 B, matched \(matches.count)")
+            }
+            let mouse = try ExclusiveMouse(id: target.id)
+            try mouse.revalidate()
+            print("profile=M240B element_check=passed input_monitoring=granted opens=0 callbacks=0")
             return 0
         case "demo" where args.count <= 1, "focus-check" where args.count == 1:
             return try preview(short: args.first == "focus-check")
@@ -142,9 +155,11 @@ struct Probe {
         let visual = CursorRequest()
         print("ARMED edge=\(edge.rawValue) duration=\(seconds)s method=\(method.rawValue) priority=background")
         try waitForStart(observer, edge: edge)
+        try mouse.revalidate()
         let initial = observer.sample()
         let started = Runtime.now
-        guard let trial = Trial(edge: edge, initial: initial, now: started, seconds: Double(seconds)) else {
+        guard NSEvent.pressedMouseButtons == 0,
+              let trial = Trial(edge: edge, initial: initial, now: started, seconds: Double(seconds)) else {
             throw Failure("lost foreground, cursor or desktop")
         }
         // Independent cleanup for device and appearance, including signals.
