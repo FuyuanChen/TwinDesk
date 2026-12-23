@@ -7,7 +7,7 @@ private extension NSColor {
     }
 }
 enum Paint {
-    private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.7"
+    private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.8"
     private static let bg = C(0x10141b), panel = C(0x191f29), edge = C(0x303846), ink = C(0xf2f5fa)
     private static let dim = C(0xaebace), mint = C(0x7df1d1), ice = C(0xb0bfff)
     private static func rect(_ box: R,_ r: CGFloat,_ c: C,stroke: C? = nil,thickness: CGFloat = 1) {

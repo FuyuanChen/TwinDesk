@@ -37,8 +37,8 @@ final class DesktopPointerLock {
         detached = detach && associate(false)
     }
 
-    // Never start a remote stream with only a cursor image or a warp.
-    // The caller must keep the application active for the whole transfer.
+    // Foreground-only mode has no global tap or blank cursor panel.
+    // It must keep both the hide and disassociation for the whole transfer.
     func acquireForTransfer(foreground: Bool) -> Bool {
         guard foreground, !active, !hidden, !detached else { return false }
         acquire()
@@ -83,7 +83,7 @@ final class DesktopPointerLock {
     }
 }
 
-/// Preserve relative movement while AppKit processes activation. Never queue
+/// Preserve relative movement until the parking panel owns the pointer. Never queue
 /// key presses or clicks for a machine that hasn't acquired the pointer yet.
 struct DesktopPendingMotion {
     private(set) var offset = CGPoint.zero
@@ -127,7 +127,6 @@ final class DesktopCursorAnchor {
     private let warp: (CGPoint) -> Bool
     private var missedChecks = 0
     private var parked = false
-    private var detached = false
     private var needsFinalPin = false
     private var parkingMove: (delta: CGPoint, expires: TimeInterval, samples: Int)?
 
@@ -170,6 +169,12 @@ final class DesktopCursorAnchor {
 
     func park(at target: CGPoint) -> Bool {
         guard !parked, bounds.contains(target), let current = read(), warp(target) else { return false }
+        // A successful warp alone does not prove that the cursor actually
+        // reached our panel. An ignored warp must never start a transfer.
+        guard let result = read(), abs(result.x - target.x) < 1, abs(result.y - target.y) < 1 else {
+            _ = warp(point)
+            return false
+        }
         let jump = CGPoint(x: (target.x - current.x).rounded(), y: (target.y - current.y).rounded())
         if max(abs(jump.x), abs(jump.y)) >= 32 {
             parkingMove = (jump, ProcessInfo.processInfo.systemUptime + 0.04, 3)
@@ -179,16 +184,6 @@ final class DesktopCursorAnchor {
         missedChecks = 0
         needsFinalPin = false
         return true
-    }
-
-    func panelLost() {
-        parked = false
-        parkingMove = nil
-    }
-
-    func didDetach() {
-        detached = true
-        needsFinalPin = false
     }
 
     // A reposition can be included in the next physical mouse delta.
@@ -202,7 +197,11 @@ final class DesktopCursorAnchor {
         parkingMove = pending.samples > 0 ? pending : nil
         let dx = input.deltaX - pending.delta.x
         let dy = input.deltaY - pending.delta.y
-        guard aligned(event.location) else { return input }
+        // WindowServer may already have applied the physical part of a
+        // coalesced move to the absolute position. Check both locations,
+        // still requiring the independent delta evidence below.
+        let beforeMotion = CGPoint(x: event.location.x - dx, y: event.location.y - dy)
+        guard aligned(event.location) || aligned(beforeMotion) else { return input }
         let rawX = event.getDoubleValueField(.eventUnacceleratedPointerMovementX)
         let rawY = event.getDoubleValueField(.eventUnacceleratedPointerMovementY)
         // With a fast push into B, a parking jump can exceed the entire
@@ -231,18 +230,16 @@ final class DesktopCursorAnchor {
         // physical deltas still move the displayed cursor. Pin on motion,
         // even if that position (or a separate Quartz read) looks unchanged.
         let moved = motion.deltaX != 0 || motion.deltaY != 0
+        if moved { needsFinalPin = true }
         if let location = motion.cgEvent?.location {
             guard location.x.isFinite, location.y.isFinite else { return false }
             if !aligned(location) { return warp(point) }
         }
-        // While detached, physical movement is already relative. A warp on
-        // every timer tick can appear in the next hardware delta. Still
-        // correct actual drift here and verify the anchor on the timer.
-        guard moved && !detached else { return true }
-        // With a blank cursor over our panel, coalesce same-position pins
-        // on the control timer. Still correct any reported drift immediately.
-        needsFinalPin = true
-        return parked || warp(point)
+        guard moved else { return true }
+        // The visible sprite can move independently of the absolute position
+        // in a session event. Re-pin now and once after the burst, never
+        // continuously while idle.
+        return warp(point)
     }
 
     func check() -> Bool {
@@ -329,7 +326,7 @@ final class DesktopHandoff {
     private var cursor: DesktopCursorAnchor?
     var deliver: (NSEvent) -> Void = { _ in }
     var finish: (Route) -> Void = { _ in }
-    var waitingForActivation: () -> Bool = { false }
+    var waitingForCursor: () -> Bool = { false }
 
     init(cursor: DesktopCursorAnchor) { self.cursor = cursor }
 
@@ -337,8 +334,6 @@ final class DesktopHandoff {
     // after the tap callback, including the final movement in a burst.
     func checkCursor() -> Bool { cursor?.check() == true }
     func parkCursor(at target: CGPoint) -> Bool { cursor?.park(at: target) == true }
-    func panelLost() { cursor?.panelLost() }
-    func didDetach() { cursor?.didDetach() }
 
     func forward(_ input: NSEvent) {
         guard let remote = cursor?.remoteInput(input) else { return }
@@ -411,9 +406,9 @@ final class DesktopHandoff {
         switch route {
         case .forward:
             // Until A owns the cursor, it is still the visible destination.
-            // A click or key must not disappear into a pending activation.
-            if type != .mouseMoved && waitingForActivation() {
-                finish(.unavailable(.foreground))
+            // A click or key must not disappear into a pending handoff.
+            if type != .mouseMoved && waitingForCursor() {
+                finish(.unavailable(.cursor))
                 return Unmanaged.passUnretained(event)
             }
             guard let input = NSEvent(cgEvent: event) else { finish(.unavailable(.filter)); return nil }

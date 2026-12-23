@@ -118,10 +118,10 @@ struct DesktopHandoffTests {
         for e in [mouse(.leftMouseDown, 0, 0), mouse(.leftMouseDragged, 9, 5), key] {
             precondition(!pending.append(e) && pending.offset == CGPoint(x: -11, y: -8))
         }
-        print("PASS: require foreground, hide and detach together; pending activation keeps only relative motion")
+        print("PASS: strict foreground lock; pending cursor handoff keeps only relative motion")
     }
 
-    static func testVisibleCursorIsolation() {
+    static func testPassiveCursorMotion(rate: Int) {
         let size = CGSize(width: 1440, height: 901)
         let box = CGRect(origin: .zero, size: size)
         let screen = CaptureScreen(id: 77, frame: box, bounds: box)
@@ -129,24 +129,34 @@ struct DesktopHandoffTests {
         for side: DesktopSide in [.left, .right] {
             let sign: Int64 = side == .left ? 1 : -1
             let entry = CGPoint(x: side == .left ? 0 : 1439, y: 450)
-            let target = CGPoint(x: side == .left ? 48 : 1392, y: 450)
-            // The visible sprite can move even when Quartz reports a fixed
-            // position and another app has replaced the blank cursor.
-            var reported = entry, arrow = entry
-            var detached = false, hidden = false
-            let lock = DesktopPointerLock(setHidden: { hidden = $0; return true },
-                associate: { detached = !$0; return true },
-                warp: { arrow = $0; return true },
-                schedule: { _, _ in fatalError("unexpected retry") })
+            let target = CGPoint(x: 720, y: 450)
+            // Model a background app with no effective system hide or
+            // detachment. Quartz reports the target even as the underlying
+            // sprite moves. This tests placement, not the actual cursor image.
+            var reported = entry, sprite = entry
+            var pins = 0, returns = 0
+            let lock = DesktopPointerLock(setHidden: { hide in
+                precondition(hide, "no show owed after a refused hide")
+                return false
+            }, associate: { connect in
+                precondition(connect, "background motion must not require detachment")
+                return false
+            }, warp: { point in
+                returns += 1
+                sprite = point
+                return true
+            }, schedule: { _, _ in fatalError("unexpected retry") })
             let anchor = DesktopCursorAnchor(on: screen, read: { reported }, warp: { point in
-                precondition(reported != point, "redundant warp during detached motion")
+                precondition(point == target && returns == 0)
+                pins += 1
                 reported = point
-                arrow = point
+                sprite = point
                 return true
             })!
             let transfer = DesktopHandoff(cursor: anchor)
-            precondition(lock.acquireForTransfer(foreground: true) && hidden && detached)
-            transfer.didDetach()
+            precondition(transfer.parkCursor(at: target))
+            lock.acquire(detach: false)
+            precondition(!lock.hidden && !lock.detached && sprite == target)
             var now: TimeInterval = 0
             var stream = DesktopStream(size: size, verticalFraction: 0.5, now: now, side: side)
             var remote = [CGPoint]()
@@ -163,43 +173,56 @@ struct DesktopHandoffTests {
                 send(frames)
                 if frames.contains(.leave) {
                     transfer?.stop()
+                    if let edge = stream.edgeFrame { send([edge]) }
                     precondition(lock.release(to: stream.returnPoint(on: screen)))
                 }
             }
-            precondition(transfer.parkCursor(at: target))
             func travel(dx: Int64 = 0, dy: Int64 = 0) {
                 let e = CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
                                 mouseCursorPosition: reported, mouseButton: .left)!
                 e.setIntegerValueField(.mouseEventDeltaX, value: dx)
                 e.setIntegerValueField(.mouseEventDeltaY, value: dy)
                 e.flags = []
-                if !detached { arrow.x += CGFloat(dx); arrow.y += CGFloat(dy) }
+                sprite.x += CGFloat(dx)
+                sprite.y += CGFloat(dy)
                 transfer.forward(NSEvent(cgEvent: e)!)
             }
-            // 6000 units/s gives a 125 Hz mouse, 120 Hz timer, and 120 Hz
-            // display sampling half a frame away from the timer.
-            for t in 1...9600 {
+            // The timer and independent sample clock are half a frame apart.
+            // Both mouse rates reach each end of the path on a timer tick.
+            let interval = 6000 / rate
+            for t in 1...(200 * interval) {
                 now = Double(t) / 6000
-                if t % 48 == 0 {
-                    travel(dy: t <= 4800 ? 2 : -2)
-                    precondition(arrow == target && reported == target)
+                if t % interval == 0 {
+                    travel(dy: t <= 100 * interval ? 2 : -2)
+                    precondition(sprite == target && reported == target)
                 }
-                if t % 50 == 25 { precondition(arrow == target) }
+                if t % 50 == 25 { precondition(sprite == target) }
                 if t % 50 == 0 {
+                    // A second update can arrive after the last hardware
+                    // callback in a burst, without changing the readback.
+                    if t == 200 * interval { sprite.y -= 2 }
                     precondition(transfer.checkCursor())
+                    precondition(sprite == target)
                     send(stream.flush(now: now))
                 }
             }
-            precondition(remote.count == 201 && remote[100].y == 650 && remote[200].y == 450)
+            precondition(rate == 125 ? remote.count == 201 : remote.count < 201)
+            precondition(remote.map(\.y).max() == 650 && remote.last?.y == 450)
+            let idle = pins
+            for _ in 0..<10 { precondition(transfer.checkCursor() && pins == idle) }
             now += 0.008
             travel(dx: 18 * sign)
-            precondition(arrow == target && remote.last?.x == (side == .left ? 1437 : 2))
+            precondition(sprite == target && remote.last?.x == (side == .left ? 1437 : 2))
             now += 0.008
             travel(dx: 10 * sign)
-            precondition(stream.closed && !detached && !hidden)
-            precondition(arrow == CGPoint(x: entry.x + CGFloat(8 * sign), y: entry.y))
+            precondition(stream.closed && stream.returnOverflow == 8)
+            precondition(remote.last?.x == (side == .left ? size.width - 1 : 0))
+            precondition(returns == 1 && sprite == CGPoint(x: entry.x + CGFloat(8 * sign), y: entry.y))
+            let released = pins
+            travel(dy: 3)
+            precondition(!transfer.checkCursor() && pins == released && returns == 1 && sprite.y == entry.y + 3)
         }
-        print("PASS: independent A sprite stays fixed for all 192 frames per side while B moves 200 points, then 2 + 8 return")
+        print("PASS: \(rate) Hz passive parking, stale readback and refused hide, 200 points on B then 2 + 8 return")
     }
 
     static func testCursorAnchor() {
@@ -364,42 +387,77 @@ struct DesktopHandoffTests {
             let real = NSEvent(cgEvent: fast)!
             precondition(second.remoteInput(real).deltaX == CGFloat(48 * sign))
 
-            // 48 points of system repositioning combined with a physical
-            // 10-point push into B must not produce a 38-point return to A.
-            local = entry
-            let lock = DesktopCursorAnchor(on: screen, read: { local }, warp: { local = $0; return true })!
-            let crossed = DesktopHandoff(cursor: lock)
-            var stream = DesktopStream(size: CGSize(width: 1440, height: 901), verticalFraction: 0.5,
-                                       now: 0, side: side)
-            _ = stream.begin([])
-            var time: TimeInterval = 0
-            var last = [Frame]()
-            crossed.deliver = { e in
-                time += 0.006
-                last = stream.handle(e, now: time)
+            // The first coalesced event can report either the exact park
+            // point or the point after the real push into B. Cover the
+            // old short park and the longer diagonal move to the centre.
+            for (distance, vertical, includesMotion): (Int64, Int64, Bool) in
+                [(48, 0, false), (800, 120, true), (800, 120, false)] {
+                local = entry
+                let lock = DesktopCursorAnchor(on: screen, read: { local }, warp: { local = $0; return true })!
+                let crossed = DesktopHandoff(cursor: lock)
+                var stream = DesktopStream(size: CGSize(width: 1440, height: 901), verticalFraction: 0.5,
+                                           now: 0, side: side)
+                _ = stream.begin([])
+                var time: TimeInterval = 0
+                var last = [Frame]()
+                crossed.deliver = { e in
+                    time += 0.006
+                    last = stream.handle(e, now: time)
+                }
+                crossed.forward(motion(.mouseMoved, at: entry, dx: -10 * sign, dy: 0))
+                let parked = CGPoint(x: entry.x + CGFloat(sign * distance), y: entry.y + CGFloat(vertical))
+                precondition(crossed.parkCursor(at: parked))
+                var location = parked
+                if includesMotion { location.x -= CGFloat(10 * sign) }
+                let combined = motion(.mouseMoved, at: location, dx: (distance - 10) * sign, dy: vertical).cgEvent!
+                combined.setDoubleValueField(.eventUnacceleratedPointerMovementX, value: Double(-10 * sign))
+                combined.setDoubleValueField(.eventUnacceleratedPointerMovementY, value: 0)
+                crossed.forward(NSEvent(cgEvent: combined)!)
+                precondition(!stream.closed && last == [.desktop(.move(side == .left ? 1399 : 40, 450))])
+                local.x += 5
+                crossed.forward(motion(.mouseMoved, at: parked, dx: 38 * sign, dy: 0))
+                precondition(!stream.closed && local == parked)
+                crossed.forward(motion(.mouseMoved, at: parked, dx: 10 * sign, dy: 0))
+                precondition(last == [.leave] && stream.returnOverflow == 8)
+                crossed.stop()
             }
-            crossed.forward(motion(.mouseMoved, at: entry, dx: -10 * sign, dy: 0))
-            let parked = CGPoint(x: entry.x + CGFloat(sign * 48), y: entry.y)
-            precondition(crossed.parkCursor(at: parked))
-            let combined = motion(.mouseMoved, at: parked, dx: 38 * sign, dy: 0).cgEvent!
-            combined.setDoubleValueField(.eventUnacceleratedPointerMovementX, value: Double(-10 * sign))
-            crossed.forward(NSEvent(cgEvent: combined)!)
-            precondition(!stream.closed && last == [.desktop(.move(side == .left ? 1399 : 40, 450))])
-            crossed.panelLost()
-            local.x += 5
-            crossed.forward(motion(.mouseMoved, at: parked, dx: 38 * sign, dy: 0))
-            precondition(!stream.closed && local == parked)
-            crossed.forward(motion(.mouseMoved, at: parked, dx: 10 * sign, dy: 0))
-            precondition(last == [.leave] && stream.returnOverflow == 8)
-            crossed.stop()
         }
-        print("PASS: fast entry survives a reversed parking sample, panel loss and a 2 + 8 return")
+        print("PASS: fast entry survives a reversed parking sample, drift and a 2 + 8 return")
         print("PASS: only remove a matched parking delta once, preserve physical motion in both directions")
 
         let manual = CGPoint(x: -650, y: 202.5)
         var position: CGPoint? = manual
         precondition(DesktopCursorAnchor(on: screen, read: { nil }) == nil)
         precondition(DesktopCursorAnchor(on: screen, read: { .zero }) == nil)
+        // A successful warp alone does not establish that the cursor is
+        // under our blank image. Require a matching cursor readback.
+        let target = CGPoint(x: -800, y: 0)
+        for reading: CGPoint? in [manual, nil, CGPoint(x: -790, y: 0)] {
+            var readback: CGPoint? = manual
+            let ignored = DesktopCursorAnchor(on: screen, read: { readback }, warp: { point in
+                readback = point == target ? reading : point
+                return true
+            })!
+            let transfer = DesktopHandoff(cursor: ignored)
+            precondition(!transfer.parkCursor(at: target) && readback == manual)
+            transfer.stop()
+        }
+        var parked = manual
+        let lost = DesktopCursorAnchor(on: screen, read: { parked }, warp: { point in
+            guard parked != target else { return false }
+            parked = point
+            return true
+        })!
+        let active = DesktopHandoff(cursor: lost)
+        precondition(active.parkCursor(at: target))
+        var interrupted = [DesktopHandoff.Route]()
+        active.finish = { [weak active] in interrupted.append($0); active?.stop() }
+        for _ in 0..<2 {
+            active.forward(motion(.mouseMoved, at: target, dy: 4))
+        }
+        precondition(interrupted == [.unavailable(.cursor)] && !active.checkCursor())
+        print("PASS: reject missing or inaccurate park readback; interrupt once on a refused motion pin")
+
         let refused = DesktopCursorAnchor(on: screen, read: { position }, warp: { _ in false })!
         let transfer = DesktopHandoff(cursor: refused)
         var failures = [DesktopHandoff.Route]()
@@ -594,7 +652,8 @@ struct DesktopHandoffTests {
     static func main() {
         testPointerLock()
         testTransferReadiness()
-        testVisibleCursorIsolation()
+        testPassiveCursorMotion(rate: 125)
+        testPassiveCursorMotion(rate: 1000)
         testCapsLock()
         testCursorAnchor()
         testReturnMotion()

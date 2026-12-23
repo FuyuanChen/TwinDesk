@@ -9,9 +9,9 @@ final class DesktopCursorPanel: NSPanel {
     let target: CGPoint // Quartz coordinates on the display we left
     private let centerPoint: CGPoint // AppKit point, fixed across Space changes
     private let selectCursor: (NSCursor) -> Void
+    private var untilMoved: ((Bool) -> Void)?
     private var presented = false
     private var nextCheck: TimeInterval = 0
-    private var deadline: TimeInterval?
     private(set) var parked = false
 
     static let blank = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16),
@@ -26,12 +26,12 @@ final class DesktopCursorPanel: NSPanel {
         let frame = display.frame
         let area = frame.intersection(visibleFrame)
         guard display.contains(entry), !area.isEmpty, !area.isInfinite else { return nil }
-        // Stay near the approach, without resting on a system-owned edge.
-        let inset = min(48, floor(min(area.width, area.height) / 2))
-        guard inset >= 1 else { return nil }
-        let x = min(area.maxX - inset, max(area.minX + inset, floor(entry.x)))
-        let y = min(area.maxY - inset, max(area.minY + inset, floor(entry.y)))
-        let radius = min(inset, 24)
+        // Leave room for fast physical samples in any direction before the
+        // session tap pins the pointer again. Never cover the whole display.
+        let x = floor(area.midX)
+        let y = floor(area.midY)
+        let radius = min(128, floor(min(area.width, area.height) / 2) - 1)
+        guard radius >= 1 else { return nil }
         let rect = NSRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
         centerPoint = CGPoint(x: x, y: y)
         let bounds = display.bounds
@@ -52,8 +52,9 @@ final class DesktopCursorPanel: NSPanel {
         hasShadow = false
         backgroundColor = .clear
         ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
         contentView?.addTrackingArea(NSTrackingArea(rect: .zero,
-            options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited], owner: self, userInfo: nil))
+            options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved], owner: self, userInfo: nil))
     }
 
     func present() {
@@ -62,42 +63,50 @@ final class DesktopCursorPanel: NSPanel {
         display()
     }
 
-    // WindowServer publishes the hit region asynchronously, including when
-    // the application was hidden after pairing. Keep forwarding in the meantime.
-    enum Update { case ready, unavailable, failed }
+    // WindowServer publishes a new hit region asynchronously. Never
+    // forward into a covered panel or keep forwarding after it loses hits.
+    enum Update { case waiting, ready, unavailable, failed }
 
     func update(now: TimeInterval, park: (CGPoint) -> Bool) -> Update {
         guard presented else { return .unavailable }
-        guard now >= nextCheck else { return .ready }
-        nextCheck = now + (parked ? 0.125 : DesktopEdge.tickInterval)
-        guard isVisible, NSWindow.windowNumber(at: centerPoint, belowWindowWithWindowNumber: 0) == windowNumber
-        else {
-            if let deadline { return now < deadline ? .ready : .unavailable }
-            deadline = now + 1.5
-            if parked { orderFrontRegardless() }
-            return .ready
-        }
-        deadline = nil
+        guard now >= nextCheck else { return parked ? .ready : .waiting }
+        nextCheck = now + (parked ? 1.0 / 60 : DesktopEdge.tickInterval)
+        guard isVisible, !isKeyWindow, !isMainWindow,
+              NSWindow.windowNumber(at: centerPoint, belowWindowWithWindowNumber: 0) == windowNumber
+        else { return parked ? .unavailable : .waiting }
         if !parked {
             selectCursor(Self.blank)
             guard park(target) else { selectCursor(.arrow); return .failed }
             parked = true
         }
-        // Other apps may change the onscreen image without moving the cursor.
+        // A warp need not generate a tracking event. Set the cursor explicitly
+        // after arrival and reassert it if another application changes it.
         refreshCursor()
         return .ready
     }
 
     override func mouseEntered(with event: NSEvent) { refreshCursor() }
+    override func mouseMoved(with event: NSEvent) { refreshCursor() }
+
+    // Only used if Quartz refused a counted hide. A physical move can
+    // clear this flag, so renew it with the image while we own the point.
+    func hideUntilMoved(using change: @escaping (Bool) -> Void) {
+        guard presented, parked, untilMoved == nil else { return }
+        untilMoved = change
+        change(true)
+    }
 
     func refreshCursor() {
-        guard parked, deadline == nil, isVisible else { return }
+        guard presented, parked, isVisible else { return }
         selectCursor(Self.blank)
+        untilMoved?(true)
     }
 
     func dismiss() {
         guard presented else { return }
         presented = false
+        untilMoved?(false)
+        untilMoved = nil
         orderOut(nil)
         if parked { selectCursor(.arrow) }
         parked = false
