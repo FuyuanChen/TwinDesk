@@ -119,6 +119,31 @@ struct M240LinkTests {
         return frames + [.leave]
     }
 
+    // Keep both clicks in the same place. The processing-time interval is
+    // only 450 ms, but the physical interval exceeds the 500 ms threshold.
+    // Two movements sampled 80 ms apart arrive in one batch at the seam.
+    static func backlog() -> [Frame] {
+        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 1, side: .left,
+                              doubleClickInterval: 0.5, entry: .edge(overflow: 8, remainingY: 0, gain: 1))
+        s.followSpeed(M240SpeedProfile())
+        var frames = s.begin([])
+        func report(_ sample: Double, _ delivery: Double, _ buttons: UInt8, _ dx: Int = 0) {
+            frames += s.handleM240(dx: dx, dy: 0, buttons: buttons, wheel: 0,
+                                   now: delivery, sampledAt: sample)
+        }
+        report(1.01, 1.11, 1)
+        report(1.05, 1.111, 0)
+        report(1.56, 1.56, 1)
+        report(1.62, 1.62, 0)
+        report(1.70, 1.779, 0, 6)
+        report(1.78, 1.780, 0, 2)
+        frames += s.flush(now: 1.785)
+        precondition(!s.closed && frames.last == .desktop(.move(1439, 450)))
+        report(1.79, 1.79, 0, 1)
+        precondition(s.closed && frames.last == .leave && s.returnOverflow == 1)
+        return frames
+    }
+
     static func escape() -> [Frame] {
         var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
         var frames = stream.begin(.shift)
@@ -151,6 +176,8 @@ struct M240LinkTests {
         var frames = escape() + sides.flatMap(natural) + sides.flatMap(crossing)
         frames += adaptive()
         var sawAdaptive = false
+        frames += backlog()
+        var sawBacklog = false
         // Final entry ends without a leave, button-up, key-up or modifier release.
         var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
         frames += stream.begin(.shift)
@@ -201,12 +228,19 @@ struct M240LinkTests {
                     } else if leaves < sides.count {
                         verifyCrossing(events, sides[leaves])
                         leaves += 1
-                    } else {
+                    } else if !sawAdaptive {
                         precondition(events.count == 15 && !sawAdaptive)
                         precondition(events.allSatisfy { $0.type == .mouseMoved && $0.location.y == 450 })
                         precondition(events.prefix(3).map { $0.location.x } == [1399, 1397, 1395])
                         precondition(events.suffix(5).allSatisfy { $0.getIntegerValueField(.mouseEventDeltaX) == -1 })
                         sawAdaptive = true
+                    } else {
+                        precondition(!sawBacklog)
+                        precondition(events.map(\.type) == [.mouseMoved, .leftMouseDown, .leftMouseUp,
+                            .leftMouseDown, .leftMouseUp, .mouseMoved, .mouseMoved])
+                        precondition(events[1...4].allSatisfy { $0.getIntegerValueField(.mouseEventClickState) == 1 })
+                        precondition(events.suffix(2).map { $0.location.x } == [1437, 1439])
+                        sawBacklog = true
                     }
                     events.removeAll()
                 default: fail("unexpected frame")
@@ -215,6 +249,7 @@ struct M240LinkTests {
                     precondition(escaped && naturalLeaves == 2)
                     precondition(leaves == 2)
                     precondition(sawAdaptive)
+                    precondition(sawBacklog)
                     precondition(events.map(\.type) == [.mouseMoved, .flagsChanged, .otherMouseDown, .keyDown])
                     precondition(events[2...3].allSatisfy { $0.flags == .maskShift })
                     a.disconnect()
@@ -228,6 +263,7 @@ struct M240LinkTests {
                 precondition(events[4].getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_A))
                 precondition(events[5].getIntegerValueField(.mouseEventButtonNumber) == 2)
                 precondition(events[6].flags == [])
+                print("PASS: backlogged clicks stay single and a paused exact touch stays on B until the next push")
                 print("PASS: M240 adaptive fast entry and fine corrections applied by the loopback receiver")
                 print("PASS: M240 Esc cleanup, same-link reentry and bidirectional 2+8 natural first frames")
                 print("PASS: M240 loopback, drag, wheel, right-click, Command-C, both 2+8 returns and disconnect release")

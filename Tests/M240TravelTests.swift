@@ -187,6 +187,7 @@ struct M240TravelTests {
             return Int(seed >> 32) % top
         }
         let gains: [CGFloat] = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5]
+        var corrections = 0, wireChanges = 0
         for i in 0..<4096 {
             let a = 1 + random(2), b = 1 + random(2)
             let rig = Rig(i.isMultiple(of: 2) ? .left : .right,
@@ -210,11 +211,14 @@ struct M240TravelTests {
             var packets = [rig.sample(0.104, 16, 4), rig.sample(0.109, approach, initialY),
                            rig.sample(0.112, before + after, (before + after) * slope)]
             var depth = after, tailY = after * slope
+            let bottom = rig.size.height - 1
+            var orderedY = min(bottom, max(0, fraction * bottom + CGFloat(tailY) * gain))
             for j in 0..<random(5) {
                 let x = random(16), dy = random(21) - 10
                 packets.append(rig.sample(0.117 + Double(j) / 1_000, x, dy))
                 depth += x
                 tailY += dy
+                orderedY = min(bottom, max(0, orderedY + CGFloat(dy) * gain))
             }
             let current = rig.point(0, seam + CGFloat(tailY) * gain)
             let landing = rig.history(ticks).resolve(side: rig.side, on: rig.screen,
@@ -229,7 +233,16 @@ struct M240TravelTests {
             let next = stream.handleM240(dx: 4 * rig.sign, dy: -2, buttons: 0, wheel: 0, now: 1.002)
             precondition(next == [rig.frame(expectedX + 4 * gain, expectedY - 2 * gain)],
                          "duplicate or dropped first exclusive move in trace \(i)")
+            var ordered = DesktopStream(size: rig.size, verticalFraction: landing.fraction, now: 1,
+                                        side: rig.side, entry: landing.entry(forHeight: rig.size.height))
+            precondition(ordered.begin([]) == [rig.frame(expectedX, orderedY)], "wrong clipped Y in trace \(i)")
+            let afterMove = ordered.handleM240(dx: 4 * rig.sign, dy: -2, buttons: 0, wheel: 0, now: 1.002)
+            precondition(afterMove == [rig.frame(expectedX + 4 * gain, orderedY - 2 * gain)])
+            if orderedY != expectedY { corrections += 1 }
+            if rig.frame(expectedX, orderedY) != rig.frame(expectedX, expectedY) { wireChanges += 1 }
         }
+        precondition(corrections >= wireChanges && wireChanges > 0)
+        print("PASS: 4096 ordered approaches, \(corrections) corner reversals, \(wireChanges) corrected wire frames")
         print("PASS: 4096 seeded M240 shared histories to first wire frame and first exclusive report")
     }
 
@@ -412,6 +425,84 @@ struct M240TravelTests {
         print("PASS: M240 \(rig.side) seam vertical then diagonal, clipped corners, fractional reentry \(h) to \(target)")
     }
 
+    static func cornerTurns(_ rig: Rig) {
+        let a = rig.screen.frame.height - 1, b = rig.size.height - 1
+        func check(_ landing: M240Travel.Landing, _ depth: CGFloat, _ y: CGFloat, line: UInt = #line) {
+            var stream = DesktopStream(size: rig.size, verticalFraction: landing.fraction, now: 1,
+                                       side: rig.side, entry: landing.entry(forHeight: rig.size.height))
+            let first = stream.begin([])
+            guard first == [rig.frame(depth, y)] else {
+                print("FAIL: M240 \(rig.side) corner at line \(line), expected depth \(depth), y \(y), got \(first)")
+                exit(1)
+            }
+            precondition(stream.flush(now: 1.001).isEmpty)
+        }
+        for direction in [-1, 1] {
+            let d = CGFloat(direction)
+            let edgeA: CGFloat = direction < 0 ? 0 : a
+            let edgeB: CGFloat = direction < 0 ? 0 : b
+            // A consumes (2, ±2). B must clip the rest at the corner
+            // before a second, purely vertical report moves back 8 points.
+            let path = rig.history([(0.100, 2, edgeA - d * 2), (0.108, 0, edgeA)])
+            let movement = [rig.sample(0.104, 10, direction * 10), rig.sample(0.112, 0, -direction * 8)]
+            let landing = path.resolve(side: rig.side, on: rig.screen, at: rig.point(0, edgeA - d * 8),
+                                       samples: movement, now: 0.116)
+            precondition(landing.overflow == 8 && landing.remainingY == 0 && landing.gain == 1)
+            rig.first(landing, 8, edgeB)
+            check(landing, 8, edgeB - d * 8)
+
+            // Both vertical limits can be crossed before the grant.
+            let across = [movement[0], rig.sample(0.112, 2, -direction * 1800),
+                          rig.sample(0.120, 0, direction * 9)]
+            check(path.resolve(side: rig.side, on: rig.screen, at: rig.point(0, a - edgeA + d * 9),
+                               samples: across, now: 0.124), 10, b - edgeB + d * 9)
+
+            let fitted = rig.history([(0.092, 17, edgeA - d * 2), (0.100, 2, edgeA - d * 2), (0.108, 0, edgeA)])
+            let diagonal = [rig.sample(0.096, 10), rig.sample(0.104, 8, direction * 8),
+                            rig.sample(0.112, 0, -direction * 3)]
+            let fast = fitted.resolve(side: rig.side, on: rig.screen, at: rig.point(0, edgeA - d * 4.5),
+                                      samples: diagonal, now: 0.116)
+            precondition(fast.gain == 1.5 && fast.remainingY == d * 5.5)
+            check(fast, 10, edgeB - d * 4.5)
+
+            // A consumes half a horizontal point and exactly one vertical
+            // point. Only the remaining seven can be clipped on B.
+            let edgePush = M240Travel(returnedAt: 0.100, returnDistance: 0.5, returnFraction: (edgeA - d) / a)
+            let folded = [rig.sample(0.104, 4, direction * 8), rig.sample(0.112, 0, -direction * 7)]
+            let half = edgePush.resolve(side: rig.side, on: rig.screen, at: rig.point(0, edgeA - d * 7),
+                                        samples: folded, now: 0.116)
+            precondition(half.estimate == .reentry && half.remainingY == 0 && half.overflow == 3.5)
+            check(half, 3.5, edgeB - d * 7)
+
+            // On reentry, slide along A into a corner, move 1/10 of its
+            // height back, then cross diagonally. The same 100-point push
+            // clips on the 900-point display but fits on the 1080-point one.
+            let along = [rig.sample(0.102, 0, direction * 12),
+                         rig.sample(0.107, 0, -direction * Int(a / 10)),
+                         rig.sample(0.112, 10, direction * 100), rig.sample(0.117, 0, -direction * 8)]
+            let start = (edgeA - d * 5) / a
+            let endA = edgeA - d * (max(0, a / 10 - 100) + 8)
+            let endB = edgeB - d * (max(0, b / 10 - 100) + 8)
+            let push = M240Travel(returnedAt: 0.100, returnFraction: start)
+            let result = push.resolve(side: rig.side, on: rig.screen, at: rig.point(0, endA),
+                                      samples: along, now: 0.120)
+            precondition(result.estimate == .reentry && result.remainingY == d * 92)
+            check(result, 10, endB)
+            if a < b {
+                // Old or contradicted warp locations must not override the
+                // visible A point when the history cannot vouch for them.
+                let stale = M240Travel(returnedAt: 0.001, returnFraction: start)
+                let old = stale.resolve(side: rig.side, on: rig.screen, at: rig.point(0, endA),
+                                        samples: along, now: 0.120)
+                check(old, 10, edgeB - d * (100 * b / a - 92))
+                let mismatch = push.resolve(side: rig.side, on: rig.screen, at: rig.point(0, endA - d * 10),
+                                            samples: along, now: 0.120)
+                check(mismatch, 10, edgeB - d * (110 * b / a - 92))
+            }
+        }
+        print("PASS: M240 \(rig.side) ordered corner turns and anchored seam reentry \(a) to \(b)")
+    }
+
     static func main() {
         for side: DesktopSide in [.left, .right] {
             let rig = Rig(side)
@@ -422,6 +513,9 @@ struct M240TravelTests {
             learning(rig)
             fractional(rig)
             reentry(rig)
+            cornerTurns(rig)
+            cornerTurns(Rig(side, source: rig.size, target: rig.screen.frame.size))
+            cornerTurns(Rig(side, target: rig.screen.frame.size))
             reentry(Rig(side, source: rig.size, target: rig.screen.frame.size))
         }
         randomFirstFrames()

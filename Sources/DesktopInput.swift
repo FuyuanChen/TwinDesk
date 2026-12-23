@@ -154,7 +154,7 @@ struct DesktopStream {
     private(set) var returnOverflow: CGFloat?
     private var remainingY: CGFloat = 0
     private var buttons = [UInt8: UInt8]() // held button -> click count
-    private var lastM240Time: TimeInterval?
+    private var lastM240Time: (delivery: TimeInterval, sample: TimeInterval)?
     private var click: (id: UInt8, x: CGFloat, y: CGFloat, time: TimeInterval, count: UInt8)?
     private var keyDownModifiers = [UInt16: UInt8]()
     private var modifiers: UInt8 = 0
@@ -171,7 +171,7 @@ struct DesktopStream {
     }
 
     mutating func followSpeed(_ profile: M240SpeedProfile) {
-        motion = M240Motion(profile)
+        motion = M240Motion(profile, entryTime: entryTime)
     }
     private var scrollX: CGFloat = 0
     private var scrollY: CGFloat = 0
@@ -227,10 +227,19 @@ struct DesktopStream {
     }
 
     mutating func move(dx: CGFloat, dy: CGFloat, now: TimeInterval) -> [Frame] {
-        move(dx: dx, dy: dy, now: now, reportButtons: nil)
+        move(dx: dx, dy: dy, now: now, reportButtons: nil, sampledAt: now)
     }
 
-    private mutating func move(dx: CGFloat, dy: CGFloat, now: TimeInterval, reportButtons: UInt8?) -> [Frame] {
+    // Subtracting two large uptimes can round an exact interval up.
+    // Allow one representable step for independently rounded HID clocks.
+    private static func timely(_ end: TimeInterval, since start: TimeInterval,
+                               within interval: TimeInterval, exclusive: Bool) -> Bool {
+        guard exclusive else { return end - start <= interval }
+        return end >= start && end <= (start + interval).nextUp
+    }
+
+    private mutating func move(dx: CGFloat, dy: CGFloat, now: TimeInterval, reportButtons: UInt8?,
+                               sampledAt: TimeInterval) -> [Frame] {
         guard !closed, dx.isFinite, dy.isFinite else { return [] }
         guard dx != 0 || dy != 0 else { return [] }
         // AppKit can deliver stale motion after focus changes. Exclusive
@@ -255,8 +264,13 @@ struct DesktopStream {
         // the seam it belongs to A, even after a pause, click or reversal.
         var reached = beyondReturnEdge > 0
         if towardA > 0 && free && distance > 0 {
-            let prior = approach.flatMap { now >= $0.time && now - $0.time <= 0.050 ? $0.start : nil }
-            approach = (prior ?? distance, now)
+            let prior = approach.flatMap { sample -> CGFloat? in
+                guard sampledAt >= sample.time,
+                      Self.timely(sampledAt, since: sample.time, within: 0.050, exclusive: reportButtons != nil)
+                else { return nil }
+                return sample.start
+            }
+            approach = (prior ?? distance, sampledAt)
             if beyondReturnEdge == 0 && (distance >= 24 || (prior ?? 0) >= 6) { reached = true }
         } else if towardA < 0 || !free || distance <= 0 {
             approach = nil
@@ -281,12 +295,21 @@ struct DesktopStream {
     mutating func handleM240(dx: Int, dy: Int, buttons: UInt8, wheel: Int, now: TimeInterval,
                              sampledAt: TimeInterval? = nil) -> [Frame] {
         guard !closed, buttons <= 7, (-2048...2047).contains(dx), (-2048...2047).contains(dy),
-              (-128...128).contains(wheel), now.isFinite, now >= (lastM240Time ?? entryTime) else { return [] }
-        lastM240Time = now
-        if let scale = motion?.scale(dx: dx, dy: dy, at: sampledAt ?? now, current: gain) {
+              (-128...128).contains(wheel), now.isFinite, now >= (lastM240Time?.delivery ?? entryTime) else { return [] }
+        // The controller checks report age. A queued first callback can
+        // precede stream creation. Use its clock for gestures in either
+        // speed mode, while throttling packets by actual delivery time.
+        let sample = sampledAt ?? now
+        let previous = lastM240Time?.sample ?? 0
+        let trusted = sample > 0 && sample <= now && sample >= previous
+        let gestureTime = trusted ? sample : now
+        // A bad clock must not invalidate later samples in the same batch.
+        lastM240Time = (now, trusted ? sample : previous)
+        if trusted, let scale = motion?.scale(dx: dx, dy: dy, at: sample, current: gain) {
             gain = scale
         }
-        var frames = move(dx: CGFloat(dx) * gain, dy: CGFloat(dy) * gain, now: now, reportButtons: buttons)
+        var frames = move(dx: CGFloat(dx) * gain, dy: CGFloat(dy) * gain, now: now,
+                          reportButtons: buttons, sampledAt: gestureTime)
         var changed = buttons
         for id in self.buttons.keys { changed ^= 1 << id }
         guard changed != 0 || wheel != 0 else { return frames }
@@ -302,7 +325,7 @@ struct DesktopStream {
             frames += flush(now: now)
             for down in [false, true] {
                 for id: UInt8 in 0...2 where changed & (1 << id) != 0 && (buttons & (1 << id) != 0) == down {
-                    button(id, down: down, flags: nil, now: now, into: &frames)
+                    button(id, down: down, flags: nil, now: gestureTime, into: &frames)
                 }
             }
         }
@@ -320,7 +343,8 @@ struct DesktopStream {
         // A's pointer is stationary. Compare B's coordinates for clicks.
         var count: UInt8 = 1
         if down {
-            if let click, click.id == id, now - click.time <= doubleClickInterval,
+            if let click, click.id == id,
+               Self.timely(now, since: click.time, within: doubleClickInterval, exclusive: flags == nil),
                abs(x - click.x) <= 4, abs(y - click.y) <= 4 {
                 count = min(3, click.count + 1)
             }

@@ -144,6 +144,91 @@ import AppKit
         print("PASS: 62.5 to 1000 Hz, rapid acceleration and braking, no movement at rest, first fine correction, diagonal symmetry")
     }
 
+    static func idleBoundary(_ profile: M240SpeedProfile) {
+        // All callbacks can be queued before the first IPC drain. The
+        // inactivity clock starts at entry or the last *motion* callback.
+        var failures = [Int: Int]()
+        for start in [0.25, 1.0, 1234.567, 86_400, 1_000_000, 10_000_000, 100_000_000] {
+            for side in [DesktopSide.left, .right] {
+                let sign = side == .left ? -1 : 1
+                for p in [cold, profile] {
+                    for prior in [0, 1, 3] {
+                        for gap in [0.07999, 0.080, 0.08001] {
+                            var s = DesktopStream(size: CGSize(width: 10001, height: 10001),
+                                                  verticalFraction: 0.5, now: start, side: side,
+                                                  entry: .edge(overflow: 2, remainingY: 0, gain: 2))
+                            s.followSpeed(p)
+                            _ = s.begin([])
+                            let delivery = start + 0.160
+                            for i in 0..<prior {
+                                _ = s.handleM240(dx: sign * 16, dy: 0, buttons: 0, wheel: 0, now: delivery,
+                                                 sampledAt: start + Double(i + 1) * 0.008)
+                            }
+                            let previous = start + Double(prior) * 0.008
+                            let before = s.gain
+                            _ = s.handleM240(dx: 0, dy: 0, buttons: 0, wheel: 1, now: delivery,
+                                             sampledAt: previous + 0.060)
+                            _ = s.handleM240(dx: -sign, dy: 1, buttons: 0, wheel: 0, now: delivery,
+                                             sampledAt: start + (Double(prior) * 0.008 + gap))
+                            let expected = gap >= 0.080 ? s.gain == p.gain(at: 0) :
+                                (prior < 2 ? s.gain == before : s.gain >= before - 0.2)
+                            if !expected || s.closed { failures[prior, default: 0] += 1 }
+                        }
+                    }
+                }
+            }
+        }
+        guard failures.isEmpty else {
+            print("FAIL: idle boundary mismatch by preceding motion count: \(failures)")
+            exit(1)
+        }
+        print("PASS: 252 queued fine reversals before, on and after 80 ms, including first and second reports at 7 uptimes")
+    }
+
+    static func restartCurve(_ profile: M240SpeedProfile) {
+        for p in [cold, profile] {
+            let low = p.gain(at: 0)
+            for firstPacket in [true, false] {
+                var previous = low
+                for counts in 1...16 {
+                    var s = stream(2, p)
+                    if !firstPacket {
+                        _ = s.handleM240(dx: 16, dy: 0, buttons: 0, wheel: 0, now: 1.008)
+                    }
+                    _ = s.handleM240(dx: -counts, dy: 0, buttons: 0, wheel: 0, now: 1.120)
+                    precondition(s.gain >= previous && s.gain <= 2)
+                    if counts <= 2 { precondition(s.gain == low) }
+                    if counts == 9 { precondition(s.gain == (low + 2) / 2) }
+                    if counts == 16 { precondition(s.gain == 2) }
+                    previous = s.gain
+                }
+            }
+            for side in [DesktopSide.left, .right] {
+                let sign = side == .left ? -1 : 1
+                var reversal = stream(2, p, side: side, inset: 2)
+                // A callback queued before stream creation must still
+                // cross by 8 points even if the main queue drains late.
+                let frames = reversal.handleM240(dx: -5 * sign, dy: 0, buttons: 0, wheel: 0,
+                                                 now: 1.150, sampledAt: 0.999)
+                precondition(frames == [.leave] && reversal.returnOverflow == 8 && reversal.gain == 2)
+                var queued = stream(2, p, side: side)
+                for stamp in [0.999, 1.007, 1.01499] {
+                    _ = queued.handleM240(dx: sign, dy: 0, buttons: 0, wheel: 0, now: 1.150, sampledAt: stamp)
+                    precondition(queued.gain == 2)
+                }
+                _ = queued.handleM240(dx: -sign, dy: 0, buttons: 0, wheel: 0, now: 1.150, sampledAt: 1.09499)
+                precondition(queued.gain == low)
+            }
+            for invalid in [Double.nan, .infinity, -.infinity, -1] {
+                var motion = M240Motion(p, entryTime: invalid)
+                precondition(motion.scale(dx: 1, dy: 0, at: 1, current: 2) == 2)
+                precondition(motion.scale(dx: 1, dy: 0, at: invalid, current: 2) == 2)
+                precondition(motion.scale(dx: 1, dy: 0, at: 1.080, current: 2) == low)
+            }
+        }
+        print("PASS: idle restart curves, queued pre-entry callbacks, both immediate reversals and invalid clocks")
+    }
+
     static func bluetooth(_ profile: M240SpeedProfile) {
         for p in [cold, profile] {
             for ms in [15, 16] {
@@ -286,5 +371,7 @@ import AppKit
         bluetooth(p)
         trajectories(p)
         returns()
+        idleBoundary(p)
+        restartCurve(p)
     }
 }

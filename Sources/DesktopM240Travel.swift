@@ -9,12 +9,30 @@ struct M240Travel {
         let time: Double
         let distance, y: CGFloat
     }
+    // A and B can clip different parts of the same stroke. Keep just the
+    // post-seam vertical deltas (at most 32) until B's height is available.
+    fileprivate struct VerticalPath {
+        let fraction: CGFloat
+        let steps: [CGFloat]
+
+        func finish(span: CGFloat) -> (y: CGFloat, clipped: Bool) {
+            var y = fraction * span
+            var clipped = false
+            for step in steps {
+                let next = y + step
+                y = min(span, max(0, next))
+                if next != y { clipped = true }
+            }
+            return (y, clipped)
+        }
+    }
     struct Landing {
         let fraction, overflow, remainingY, gain: CGFloat
         typealias Estimate = M240Metrics.Estimate
         let estimate: Estimate
         // Optional session learning input. Never part of the wire entry.
         var calibration: (speed: Double, gain: CGFloat)? = nil
+        fileprivate var vertical: VerticalPath?
         var measured: Bool {
             switch estimate {
             case .calibrated, .unit, .reentry, .uncertain: return true
@@ -22,13 +40,25 @@ struct M240Travel {
             }
         }
         var entry: DesktopEntry { .edge(overflow: overflow, remainingY: remainingY, gain: gain) }
+
+        func entry(forHeight height: CGFloat) -> DesktopEntry {
+            guard let vertical, height.isFinite, height > 1 else { return entry }
+            let span = height - 1
+            let end = vertical.finish(span: span)
+            // Keep the original arithmetic (including half-point rounding)
+            // unless clipping on either display changes the landing.
+            guard end.clipped || vertical.fraction != fraction else { return entry }
+            return .edge(overflow: overflow, remainingY: end.y - fraction * span, gain: gain)
+        }
     }
 
     private let returnedAt: Double?
     private let returnDistance: CGFloat
-    init(returnedAt: Double? = nil, returnDistance: CGFloat = 0) {
+    private let returnFraction: CGFloat?
+    init(returnedAt: Double? = nil, returnDistance: CGFloat = 0, returnFraction: CGFloat? = nil) {
         self.returnedAt = returnedAt
         self.returnDistance = returnDistance
+        self.returnFraction = returnFraction
     }
 
     private var display: CGDirectDisplayID?
@@ -202,8 +232,27 @@ struct M240Travel {
             // pointer on the common edge instead of inventing a reverse move.
             let clipped = (at == 0 && remaining < 0) || (at == 1 && remaining > 0)
             let seam = clipped ? at : min(1, max(0, at - remaining / height))
+            var steps = samples[first...].map { CGFloat($0.report.dy) }
+            steps[0] -= consumed
+            var vertical = VerticalPath(fraction: seam, steps: steps)
+            // After an overshoot and reversal the final A point cannot tell
+            // us where the seam was. Use a recent return only if the shared
+            // history can still cover it and predicts the observed endpoint.
+            if let returnFraction, (0...1).contains(returnFraction),
+               now - returnedAt <= 0.10, samples.count < 32 {
+                var local = returnFraction * height
+                for packet in samples[..<first] {
+                    local = min(height, max(0, local + CGFloat(packet.report.dy)))
+                }
+                let crossing = min(height, max(0, local + consumed))
+                let anchored = VerticalPath(fraction: crossing / height, steps: steps)
+                let predicted = anchored.finish(span: height)
+                if predicted.clipped && abs(predicted.y - at * height) <= 1 {
+                    vertical = anchored
+                }
+            }
             return Landing(fraction: seam, overflow: dx - returnDistance,
-                           remainingY: remaining, gain: 1, estimate: .reentry)
+                           remainingY: remaining, gain: 1, estimate: .reentry, vertical: vertical)
         }
         guard screen.id == display, let touch = points.last, touch.distance <= 0.5,
               let index = points.lastIndex(where: { $0.distance > 0.5 }),
@@ -212,6 +261,7 @@ struct M240Travel {
         let anchor = points[index]
         let (gain, estimate, start) = calibration(through: anchor, samples: samples, sign: sign)
         var distance = anchor.distance, y = anchor.y, extra: CGFloat = 0, remaining: CGFloat = 0
+        var steps = [CGFloat]()
         var splitAt: Double?
         // Never replay a report that A may already have displayed. Still
         // reject reversals in the uncertainty band, even on the earlier side.
@@ -222,6 +272,8 @@ struct M240Travel {
             if packet.stamp <= anchor.time + Self.phase { continue }
             if splitAt != nil {
                 extra += dx
+                if steps.isEmpty { steps.append(remaining) }
+                steps.append(dy)
                 remaining += dy
             } else if dx > 0 && dx - distance >= -1e-9 {
                 // Mirror the return comparison, preserving the fitted gain
@@ -243,6 +295,7 @@ struct M240Travel {
                           sign: sign, gain: gain, size: screen.frame.size)
         }
         return Landing(fraction: y / height, overflow: extra, remainingY: remaining,
-                       gain: gain, estimate: estimate, calibration: speed.map { ($0, gain) })
+                       gain: gain, estimate: estimate, calibration: speed.map { ($0, gain) },
+                       vertical: steps.isEmpty ? nil : VerticalPath(fraction: y / height, steps: steps))
     }
 }

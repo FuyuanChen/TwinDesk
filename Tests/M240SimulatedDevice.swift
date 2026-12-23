@@ -51,6 +51,11 @@ final class M240Activity {
             }
             return
         }
+        if M240Hardware.fixture == "corner" {
+            moved(M240Report(dx: -10, dy: -10, buttons: 0, wheel: 0), ProcessInfo.processInfo.systemUptime)
+            moved(M240Report(dx: 0, dy: 8, buttons: 0, wheel: 0), ProcessInfo.processInfo.systemUptime)
+            return
+        }
         let sign = ["left", "tenLeft"].contains(M240Hardware.fixture) ? -1 : 1
         func approach() {
             let travel = ["left", "right", "tail", "tailInputs"].contains(M240Hardware.fixture)
@@ -78,7 +83,7 @@ final class M240Device {
         if mode == "refuse" { return false }
         if mode == "stuckOpen" { signal(SIGTERM, SIG_IGN); raise(SIGSTOP) }
         let speedBurst = mode == "adaptiveBurst" || mode == "linearBurst"
-        let delay = speedBurst ? 0.120 : (mode == "timedBurst" ? 0.040 : 0.006)
+        let delay = (speedBurst || mode == "delayedEdge") ? 0.120 : (mode == "timedBurst" ? 0.040 : 0.006)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard self?.valid == true else { return }
             if let (scenario, sign) = M240Hardware.reentry {
@@ -114,6 +119,13 @@ final class M240Device {
                             end - Double(remaining) * 0.008)
                 }
                 deliver(M240Report(dx: 0, dy: 0, buttons: 0, wheel: 1), end)
+            case "delayedEdge":
+                // Two real timestamps arrive in a single read batch. The
+                // final wheel is also a marker for an ordered movement flush.
+                let end = ProcessInfo.processInfo.systemUptime
+                deliver(M240Report(dx: -18, dy: 0, buttons: 0, wheel: 0), end - 0.096)
+                deliver(M240Report(dx: -2, dy: 0, buttons: 0, wheel: 1), end)
+            case "corner": break
             case "timedBurst":
                 // Simulate a delayed drain of three 8 ms intervals with a button
                 // transition and a slightly out-of-order clock reading.

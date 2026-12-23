@@ -224,7 +224,7 @@ final class DesktopEdgeWatcher {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let controller = M240Controller(defaults: defaults)
-        if mode == "adaptiveBurst" || mode == "linearBurst" {
+        if mode == "adaptiveBurst" || mode == "linearBurst" || mode == "delayedEdge" {
             precondition(controller.adaptiveMotion)
             if mode == "linearBurst" { controller.adaptiveMotion = false }
             controller.reverseWheel = false
@@ -253,6 +253,10 @@ final class DesktopEdgeWatcher {
         let bounds = screen.bounds
         Device.mouseLocation = CGPoint(x: isLeft ? frame.minX : frame.maxX - 1, y: frame.midY)
         Device.position = CGPoint(x: isLeft ? bounds.minX : bounds.maxX - 1, y: bounds.midY)
+        if mode == "corner" {
+            Device.mouseLocation.y = frame.maxY - 8
+            Device.position.y = bounds.minY + 8
+        }
         let entry = Device.position
         if let (scenario, sign) = M240Hardware.reentry {
             precondition(Device.screens().count == 2 && screen.id == 124)
@@ -314,7 +318,14 @@ final class DesktopEdgeWatcher {
             capture.stop()
             return
         }
-        if ["left", "right", "tail", "tailInputs", "ten", "tenLeft", "exactPush"].contains(mode) {
+        if mode == "corner" {
+            let now = ProcessInfo.processInfo.systemUptime
+            watcher.crossing.observe(CGPoint(x: frame.minX + 2, y: frame.maxY - 2), side: side,
+                                     screens: [screen], buttons: 0, time: now - 0.024)
+            watcher.crossing.observe(Device.mouseLocation, side: side, screens: [screen], buttons: 0, time: now)
+            watcher.reached(watcher, screen)
+            precondition(session.frames.first == .desktop(.move(1431, 8)), "corner landing: \(session.frames)")
+        } else if ["left", "right", "tail", "tailInputs", "ten", "tenLeft", "exactPush"].contains(mode) {
             // Two points left on A. Inject a real stamped shared packet
             // over the private socket, followed by exclusive reports.
             let now = ProcessInfo.processInfo.systemUptime
@@ -332,6 +343,15 @@ final class DesktopEdgeWatcher {
         precondition(Device.currentPanel == nil && Device.position == entry && Device.pins.isEmpty)
         precondition(!Device.quartzHide && Device.temporaryHide)
         switch mode {
+        case "corner":
+            precondition(session.receiverPosition == CGPoint(x: 1431, y: 8))
+            Device.tap?.finish(.returnLocal)
+        case "delayedEdge":
+            waitFor(session.frames.last == .desktop(.scroll(12, 0)) || !capture.engaged)
+            precondition(capture.engaged && controller.active && Device.position == entry)
+            precondition(session.receiverPosition == CGPoint(x: 0, y: 450))
+            precondition(stats.adaptiveReports == 2 && stats.motionTimes[2] >= 1)
+            Device.tap?.finish(.returnLocal)
         case "adaptiveBurst", "linearBurst":
             precondition(session.frames.first == .desktop(.move(20, 450)))
             waitFor(session.frames.last == .desktop(.scroll(12, 0)))
@@ -410,12 +430,14 @@ final class DesktopEdgeWatcher {
         precondition(Device.pins.isEmpty && !Device.temporaryHide && !Device.quartzHide)
         if mode != "unplug" { precondition(failures.isEmpty) }
         let expected: [String: M240Metrics.Return] = ["escape": .escape, "trackpad": .pointer,
-            "adaptiveBurst": .escape, "linearBurst": .escape,
+            "adaptiveBurst": .escape, "linearBurst": .escape, "delayedEdge": .escape, "corner": .escape,
             "drift": .drift, "unplug": .worker, "settings": .configuration]
         precondition(stats.returns == [expected[mode] ?? .edge: 1])
         precondition(stats.grants == 1 && stats.starts == 1 && stats.grantTimes.reduce(0, +) == 1)
         precondition(stats.suppressed == (mode == "tailInputs" ? 2 : 0))
-        if mode == "adaptiveBurst" || mode == "linearBurst" {
+        if mode == "corner" {
+            precondition(stats.firstReports == 0 && stats.estimates[.unit] == 1 && stats.manualStarts == 0)
+        } else if mode == "adaptiveBurst" || mode == "linearBurst" || mode == "delayedEdge" {
             precondition(stats.firstReports == 1 && stats.manualGrants == 1 && stats.manualStarts == 1)
             precondition(stats.estimates.isEmpty && Device.tap == nil)
         } else if expected[mode] == nil {
@@ -451,6 +473,9 @@ final class DesktopEdgeWatcher {
             m240(.right, mode: "exactPush")
             print("PASS: exact seam return and immediate outward reentry from a stationary A cursor")
             print("PASS: 16 M240 sessions, real IPC, no overlay, temporary hide, 2+8 plus queued deltas, Esc, local takeover, unplug and settings")
+            m240(.left, mode: "corner")
+            m240(.right, mode: "delayedEdge")
+            print("PASS: real IPC retains top-edge reversal and paused exact touch with batched delivery")
             m240(.right, mode: "adaptiveBurst")
             m240(.right, mode: "linearBurst")
             print("PASS: queued 125 Hz M240 reports over real IPC, adaptive and linear travel, wheel order and Esc return")

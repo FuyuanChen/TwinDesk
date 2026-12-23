@@ -28,6 +28,7 @@ struct DesktopInputTests {
         m240RoundTrips()
         m240ButtonsAndWheel()
         m240InputBounds()
+        m240GestureTiming()
         m240Coalescing()
         print("PASS: desktop protocol, edge switching, input ordering, shortcuts and return")
     }
@@ -708,6 +709,99 @@ struct DesktopInputTests {
         precondition(s.handleM240(dx: -2048, dy: 2047, buttons: 1, wheel: -128, now: 8) == [
             .desktop(.move(0, 900)), .desktop(.button(0, true, 1)), .desktop(.scroll(-1536, 0))])
         print("PASS: M240 signed limits, invalid reports, stale timestamps and preserved pending drag")
+    }
+
+    static func m240GestureTiming() {
+        for adaptive in [false, true] {
+            for side in [DesktopSide.left, .right] {
+                let towardA = side == .left ? 1 : -1
+                func point(_ depth: Int) -> Frame {
+                    .desktop(.move(UInt16(side == .left ? 1439 - depth : depth), 450))
+                }
+                func stream(_ start: TimeInterval = 1, interval: TimeInterval = 0.5) -> DesktopStream {
+                    var s = DesktopStream(size: size, verticalFraction: 0.5, now: start, side: side,
+                                          doubleClickInterval: interval, entry: .edge(overflow: 8, remainingY: 0, gain: 1))
+                    if adaptive { s.followSpeed(M240SpeedProfile()) }
+                    precondition(s.begin([]) == [point(8)])
+                    return s
+                }
+
+                // The first callback can precede construction of the stream.
+                // A real 80 ms pause compressed to 1 ms is still a pause.
+                var paused = stream(1.070)
+                precondition(paused.handleM240(dx: towardA * 6, dy: 0, buttons: 0, wheel: 0,
+                                               now: 1.100, sampledAt: 1.010) == [point(2)])
+                precondition(paused.handleM240(dx: towardA * 2, dy: 0, buttons: 0, wheel: 0,
+                                               now: 1.101, sampledAt: 1.090).isEmpty)
+                precondition(!paused.closed && paused.movePending)
+                precondition(abs(paused.pendingDelay(now: 1.101)! - (adaptive ? 0.003 : 0.004)) < 1e-9)
+                precondition(paused.flush(now: 1.105) == [point(0)])
+                precondition(paused.handleM240(dx: towardA, dy: 0, buttons: 0, wheel: 0,
+                                               now: 1.106, sampledAt: 1.106) == [.leave])
+
+                // Delay only the second callback. A 20 ms approach still
+                // reaches A even when the handler runs 91 ms later.
+                var continuous = stream()
+                precondition(continuous.handleM240(dx: towardA * 6, dy: 0, buttons: 0, wheel: 0,
+                                                   now: 1.010, sampledAt: 1.010) == [point(2)])
+                precondition(continuous.handleM240(dx: towardA * 2, dy: 0, buttons: 0, wheel: 0,
+                                                   now: 1.101, sampledAt: 1.030) == [.leave])
+                precondition(continuous.returnOverflow == 0 && continuous.edgeFrame == point(0))
+
+                // Conversely, 1 ms between samples cannot defer a packet
+                // that is already due by the actual transmission clock.
+                var due = stream()
+                precondition(due.handleM240(dx: -towardA, dy: 0, buttons: 0, wheel: 0,
+                                            now: 1.010, sampledAt: 1.010) == [point(9)])
+                precondition(due.handleM240(dx: -towardA, dy: 0, buttons: 0, wheel: 0,
+                                            now: 1.020, sampledAt: 1.011) == [point(10)])
+
+                func clicks(firstDelivery: TimeInterval, secondSample: TimeInterval, count: UInt8) {
+                    var s = stream()
+                    func send(_ mask: UInt8, _ delivery: Double, _ sample: Double) -> [Frame] {
+                        s.handleM240(dx: 0, dy: 0, buttons: mask, wheel: 0, now: delivery, sampledAt: sample)
+                    }
+                    precondition(send(1, firstDelivery, 1.010) == [.desktop(.button(0, true, 1))])
+                    precondition(send(0, 1.120, 1.050) == [.desktop(.button(0, false, 1))])
+                    precondition(send(1, 1.560, secondSample) == [.desktop(.button(0, true, count))])
+                    precondition(send(0, 1.570, 1.570) == [.desktop(.button(0, false, count))])
+                }
+                clicks(firstDelivery: 1.110, secondSample: 1.560, count: 1) // 550 ms delivered in 450 ms
+                clicks(firstDelivery: 1.010, secondSample: 1.460, count: 2) // 450 ms delivered in 550 ms
+                for invalid in [Double.nan, .infinity, 0, -1, 1.040, 1.800] {
+                    clicks(firstDelivery: 1.010, secondSample: invalid, count: 1)
+                }
+                for invalid in [Double.nan, .infinity, 1000] {
+                    var speed = stream()
+                    for i in 1...8 {
+                        let time = 1 + Double(i) * 0.008
+                        _ = speed.handleM240(dx: -16 * towardA, dy: 0, buttons: 0, wheel: 0, now: 1.100,
+                                             sampledAt: i == 1 ? invalid : time)
+                    }
+                    precondition(adaptive ? speed.gain > 1 : speed.gain == 1)
+                }
+                // Check either side of both inclusive deadlines at different
+                // uptimes, with the same delivery time for every sample.
+                for t in [1.0, 32, 60, 86400, 1e6, 1e7, 1e8] {
+                    for extra in [-0.000001, 0, 0.000001] {
+                        var edge = stream(t, interval: 0.2)
+                        var click = edge
+                        let delivery = t + 0.220
+                        _ = edge.handleM240(dx: 6 * towardA, dy: 0, buttons: 0, wheel: 0,
+                                            now: delivery, sampledAt: t)
+                        _ = edge.handleM240(dx: 2 * towardA, dy: 0, buttons: 0, wheel: 0,
+                                            now: delivery, sampledAt: t + 0.050 + extra)
+                        precondition(edge.closed == (extra <= 0))
+                        _ = click.handleM240(dx: 0, dy: 0, buttons: 1, wheel: 0, now: delivery, sampledAt: t)
+                        _ = click.handleM240(dx: 0, dy: 0, buttons: 0, wheel: 0, now: delivery, sampledAt: t + 0.010)
+                        let down = click.handleM240(dx: 0, dy: 0, buttons: 1, wheel: 0,
+                                                    now: delivery, sampledAt: t + 0.200 + extra)
+                        precondition(down == [.desktop(.button(0, true, extra <= 0 ? 2 : 1))])
+                    }
+                }
+            }
+        }
+        print("PASS: M240 both layouts and speed modes, queued approach, clicks and independent send cadence")
     }
 
     static func m240Coalescing() {

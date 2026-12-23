@@ -322,7 +322,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                 let result = crossing.resolve(side: side, on: screen, at: p, samples: m240.approach,
                                               now: ProcessInfo.processInfo.systemUptime)
                 fraction = result.fraction
-                landing = result.entry
+                landing = result.entry(forHeight: session.desktopSize.height)
                 resolved = result
             }
         case .ordinary: break
@@ -548,12 +548,16 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let edge = side == .left ? screen.bounds.minX : screen.bounds.maxX - 1
         let distance = abs(destination.x - edge)
         guard distance <= 0.5 else { return }
+        // Use the post-release position including the ordered tail. The
+        // sampled cursor may already have lost vertical motion at a corner.
+        let returnFraction = (destination.y - screen.bounds.minY) / max(1, screen.bounds.height - 1)
         m240.onClippedPush { [weak self, weak watcher] in
             guard let self, let watcher, self.watcher === watcher else { return }
             let p = DesktopCaptureSystem.mouseLocation
             guard screen.isOuterEdge(p, side: self.side, in: self.screens) else { return }
             self.enter(on: screen, at: screen.fraction(at: p),
-                       crossing: M240Travel(returnedAt: returned, returnDistance: distance))
+                       crossing: M240Travel(returnedAt: returned, returnDistance: distance,
+                                            returnFraction: returnFraction))
         }
     }
 

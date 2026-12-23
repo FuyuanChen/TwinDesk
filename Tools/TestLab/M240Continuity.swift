@@ -1,8 +1,67 @@
-// Compile this same probe against both revisions. Only synthetic deltas and
+// Compile this same probe against the archived revisions and the candidate. Only synthetic deltas and
 // the simulated device types are linked. No HID calls, event posting or peers.
 import AppKit
 
 @main struct M240Continuity {
+    static func entry(_ landing: M240Travel.Landing, height: CGFloat) -> DesktopEntry {
+        #if ORDERED_CORNERS
+        return landing.entry(forHeight: height)
+        #else
+        return landing.entry
+        #endif
+    }
+
+    #if ADAPTIVE
+    // Independent from the short entry/return test. Compare the wire stream
+    // and gain at every report on uninterrupted strokes, including reversals,
+    // fast and slow motion, and both cold and calibrated speed curves.
+    static func continuous() {
+        var seed: UInt64 = 11426003
+        func next(_ n: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int(seed >> 32) % n
+        }
+        var learned = M240SpeedProfile()
+        for _ in 0..<3 {
+            learned.observe(speed: 125, gain: 0.75)
+            learned.observe(speed: 1000, gain: 1.25)
+            learned.observe(speed: 2000, gain: 2)
+        }
+        precondition(learned.learned == 3)
+        var wire = Data()
+        for run in 0..<4096 {
+            let sign = run.isMultiple(of: 2) ? -1 : 1
+            let size = CGSize(width: 1440, height: 901)
+            let side: DesktopSide = sign < 0 ? .left : .right
+            let base = Double(next(4_000_000))
+            let scale = CGFloat(next(33) + 8) / 16
+            var s = DesktopStream(size: size, verticalFraction: 0.5, now: base, side: side,
+                                  entry: .edge(overflow: 12, remainingY: 0, gain: scale))
+            s.followSpeed(run % 4 < 2 ? M240SpeedProfile() : learned)
+            for f in s.begin([]) { wire.append(f.data) }
+            var tm = base
+            for i in 0..<128 {
+                tm += Double(1 + next(17)) / 1000
+                let dx = i < 48 ? 4 + next(4) : next(6) - 2
+                let frames = s.handleM240(dx: sign * dx, dy: next(25) - 12,
+                                          buttons: 0, wheel: 0, now: tm, sampledAt: tm)
+                precondition(!s.closed)
+                withUnsafeBytes(of: Double(s.gain).bitPattern.littleEndian) { wire.append(contentsOf: $0) }
+                wire.append(UInt8(frames.count))
+                for f in frames { wire.append(f.data) }
+            }
+            for f in s.flush(now: tm + 0.004) { wire.append(f.data) }
+            let end = s.handleM240(dx: -sign * 2047, dy: 7, buttons: 0, wheel: 0, now: tm + 0.008)
+            precondition(s.closed && end == [.leave])
+            if let f = s.edgeFrame { wire.append(f.data) }
+            for n in [s.returnOverflow!, s.verticalFraction, s.gain] {
+                withUnsafeBytes(of: Double(n).bitPattern.littleEndian) { wire.append(contentsOf: $0) }
+            }
+        }
+        FileHandle.standardOutput.write(wire)
+    }
+    #endif
+
     // Exercise wire serialization and the receiver's Quartz event builder.
     // The injected sink never posts to the WindowServer.
     static func fineMotion() {
@@ -20,7 +79,7 @@ import AppKit
                                           samples: shared, now: 0.120)
             precondition(landing.gain == CGFloat(points) / 10)
             var s = DesktopStream(size: CGSize(width: 1440, height: 901), verticalFraction: landing.fraction,
-                                  now: 0.121, side: .left, entry: landing.entry)
+                                  now: 0.121, side: .left, entry: entry(landing, height: 901))
             #if ADAPTIVE
             s.followSpeed(M240SpeedProfile())
             #endif
@@ -60,6 +119,9 @@ import AppKit
     }
 
     static func main() {
+        #if ADAPTIVE
+        if CommandLine.arguments.contains("--continuous") { return continuous() }
+        #endif
         if CommandLine.arguments.contains("--fine") { return fineMotion() }
         var seed: UInt64 = 0x112_24
         func next(_ n: Int) -> Int {
@@ -96,7 +158,7 @@ import AppKit
             let samples = [report(0.104, 16, 0), report(0.112, before + extra, dy), report(0.118, after, 0)]
             let landing = travel.resolve(side: side, on: screen, at: current, samples: samples, now: 0.120)
             precondition(landing.measured && landing.gain == scale && landing.overflow == CGFloat(extra + after) * scale)
-            var stream = DesktopStream(size: target, verticalFraction: landing.fraction, now: 1, side: side, entry: landing.entry)
+            var stream = DesktopStream(size: target, verticalFraction: landing.fraction, now: 1, side: side, entry: entry(landing, height: target.height))
             #if ADAPTIVE
             stream.followSpeed(M240SpeedProfile())
             #endif

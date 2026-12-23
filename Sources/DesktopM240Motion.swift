@@ -73,6 +73,7 @@ struct M240SpeedProfile {
 /// consumed exactly once, immediately, including the first one after a pause.
 struct M240Motion {
     let profile: M240SpeedProfile
+    private let entryTime: TimeInterval?
     private var first: Double?
     private var last: Double?
     private var window: Double = 0
@@ -81,11 +82,33 @@ struct M240Motion {
     private var speed: Double?
     private var reports = 0
 
-    init(_ profile: M240SpeedProfile) { self.profile = profile }
+    init(_ profile: M240SpeedProfile, entryTime: TimeInterval? = nil) {
+        self.profile = profile
+        self.entryTime = entryTime.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+    }
 
     mutating func scale(dx: Int, dy: Int, at time: Double, current: CGFloat) -> CGFloat {
         guard dx != 0 || dy != 0, time.isFinite, time > 0 else { return current }
         let length = hypot(Double(dx), Double(dy))
+        // An exclusive callback can predate stream creation. Entry is only
+        // an idle reference until the first sample, never a sample itself.
+        // Two uptime readings can lose one ULP at the 80 ms boundary.
+        let tolerance = max(1e-9, time.ulp)
+        if let origin = last ?? entryTime, time > origin, time - origin >= 0.080 - tolerance {
+            // Rest ends seam protection even before the first or second
+            // report. Do not estimate velocity across the silent interval.
+            first = nil
+            last = time
+            speed = nil
+            segment = nil
+            distance = 0
+            window = time
+            // A fine correction restarts at the low end of the curve. Keep
+            // the last scale for large strokes until timing is reliable.
+            let low = profile.gain(at: 0)
+            let t = min(1, max(0, (length - 2) / 14))
+            return low + (current - low) * t * t * (3 - 2 * t)
+        }
         guard let previous = last else {
             first = time
             last = time
@@ -93,8 +116,8 @@ struct M240Motion {
             window = time
             return current
         }
-        reports += 1
         guard time >= previous else { return current }
+        reports += 1
         if time == previous {
             // Preserve the physical counts of equal-clock reports for the
             // next positive interval without advancing the estimate twice.
@@ -104,20 +127,7 @@ struct M240Motion {
         last = time
         // Keep the original seam ratio through both initial reports and
         // very short reversals. Do not count wheel or button-only reports.
-        let protected = reports <= 2 || time - (first ?? time) < 0.016 - 1e-9
-        if time - previous >= 0.080 {
-            speed = nil
-            segment = nil
-            distance = 0
-            window = time
-            // After rest the first delta lacks a known interval. Bias a
-            // correction toward the low end, including diagonal nudges.
-            // A large stroke keeps its last scale until timing is reliable.
-            guard !protected else { return current }
-            let low = profile.gain(at: 0)
-            let t = min(1, max(0, (length - 2) / 14))
-            return low + (current - low) * t * t * (3 - 2 * t)
-        }
+        let protected = first.map { reports <= 2 || time - $0 < 0.016 - tolerance } ?? false
 
         // Short callbacks can arrive in bursts. Only the *speed estimate*
         // accumulates over a window. Position and button ordering never wait.
