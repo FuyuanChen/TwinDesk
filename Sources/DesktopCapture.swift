@@ -258,7 +258,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     private func interrupted(_ reason: DesktopHandoff.Failure) {
-        leave()
+        // Losing the anchor isn't a crossing. Release A where it is.
+        leave(reposition: reason != .cursor)
         activationFailed(reason)
     }
 

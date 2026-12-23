@@ -79,6 +79,66 @@ struct DesktopHandoffTests {
         }
         print("PASS: both edges keep A fixed across coalesced vertical motion, drags and late drift while B moves, then release once")
 
+        // Model the displayed arrow separately from the absolute event and
+        // Quartz readback. Both can still say "entry" during relative motion.
+        for side: DesktopSide in [.left, .right] {
+            let sign: Int64 = side == .left ? 1 : -1
+            let entry = CGPoint(x: side == .left ? -1600 : -1, y: -120)
+            for late in [false, true] {
+                var arrow = entry
+                var released = false
+                var pins = 0
+                let anchor = DesktopCursorAnchor(on: screen, read: { entry }, warp: { point in
+                    precondition(!released && point == entry)
+                    pins += 1
+                    arrow = point
+                    return true
+                })!
+                let transfer = DesktopHandoff(cursor: anchor)
+                var now = 0.0
+                var stream = DesktopStream(size: CGSize(width: 1440, height: 901),
+                                           verticalFraction: 0.5, now: now, side: side)
+                var lastMove = stream.begin([]).last
+                transfer.finish = { _ in fatalError("unexpected interruption") }
+                transfer.deliver = { [weak transfer] event in
+                    let frames = stream.handle(event, now: now)
+                    lastMove = frames.last ?? lastMove
+                    if frames.contains(.leave) {
+                        transfer?.stop()
+                        precondition(DesktopCursorAnchor.restore(to: stream.returnPoint(on: screen),
+                            detached: false, warp: { arrow = $0; return true },
+                            associate: { precondition(!released); released = true; return true }))
+                    }
+                }
+                func travel(_ dx: Int64, type: CGEventType = .mouseMoved) {
+                    now += 0.001
+                    arrow.x = min(screen.bounds.maxX - 1, max(screen.bounds.minX, arrow.x + CGFloat(dx)))
+                    transfer.forward(motion(type, at: entry, dx: dx, dy: 0))
+                }
+                travel(-182 * sign) // Start the return 202 points from the seam.
+                for i in 0..<100 {
+                    travel(2 * sign, type: i == 50 ? .leftMouseDragged : .mouseMoved)
+                    precondition(arrow == entry && !released)
+                    if i % 8 == 7 { precondition(transfer.checkCursor()) }
+                }
+                let lastX: UInt16 = side == .left ? 1437 : 2
+                lastMove = stream.flush(now: now).last ?? lastMove
+                precondition(lastMove == .desktop(.move(lastX, 450)))
+                if late {
+                    arrow.x += CGFloat(2 * sign) // Update after the tap, with readback still at entry.
+                    precondition(transfer.checkCursor() && arrow == entry)
+                    let idle = pins
+                    for _ in 0..<10 { precondition(transfer.checkCursor() && pins == idle) }
+                }
+                travel(10 * sign)
+                precondition(released && stream.returnOverflow == 8 && !transfer.checkCursor())
+                precondition(arrow.x == entry.x + CGFloat(8 * sign))
+                transfer.forward(motion(.mouseMoved, at: entry, dx: sign, dy: 0))
+                precondition(arrow.x == entry.x + CGFloat(8 * sign))
+            }
+        }
+        print("PASS: stale absolute positions, 200 points on B with A still, then 2 on B and 8 on A")
+
         let manual = CGPoint(x: -650, y: 202.5)
         var position: CGPoint? = manual
         precondition(DesktopCursorAnchor(on: screen, read: { nil }) == nil)
@@ -87,17 +147,27 @@ struct DesktopHandoffTests {
         let transfer = DesktopHandoff(cursor: refused)
         var failures = [DesktopHandoff.Route]()
         transfer.finish = { [weak transfer] in failures.append($0); transfer?.stop() }
-        transfer.forward(motion(.mouseMoved, at: manual, dy: 4))
+        transfer.forward(motion(.mouseMoved, at: manual, dy: 0))
         precondition(failures.isEmpty)
-        transfer.forward(motion(.mouseMoved, at: .zero, dy: 4))
+        transfer.forward(motion(.mouseMoved, at: manual, dy: 4))
         precondition(failures == [.unavailable(.cursor)] && !transfer.checkCursor())
 
         let ignored = DesktopCursorAnchor(on: screen, read: { position }, warp: { $0 == manual })!
         position = CGPoint(x: -655, y: 305)
-        for _ in 0..<3 {
-            precondition(ignored.hold(at: position!) && ignored.check())
-        }
+        for _ in 0..<3 { precondition(ignored.check()) }
         precondition(!ignored.check())
+        position = manual
+        precondition(ignored.check())
+        // A moving cursor also counts as a failed correction, even when
+        // every read is different from the previous one.
+        var moving = false
+        let drifting = DesktopCursorAnchor(on: screen, read: {
+            if moving { position!.x += 2 }
+            return position
+        }, warp: { _ in true })!
+        moving = true
+        for _ in 0..<3 { precondition(drifting.check()) }
+        precondition(!drifting.check())
         position = nil
         precondition(!ignored.check())
         print("PASS: manual entry, missing positions, wrong screen and refused or ineffective cursor corrections")

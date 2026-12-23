@@ -26,6 +26,7 @@ final class DesktopCursorAnchor {
     private let read: () -> CGPoint?
     private let warp: (CGPoint) -> Bool
     private var missedChecks = 0
+    private var needsFinalPin = false
 
     private static func returnWarp(_ point: CGPoint) -> Bool {
         // Keep the session source alive for the warp. Request no local
@@ -69,21 +70,34 @@ final class DesktopCursorAnchor {
         abs(current.x - point.x) < 1 && abs(current.y - point.y) < 1
     }
 
-    func hold(at location: CGPoint) -> Bool {
-        guard location.x.isFinite, location.y.isFinite else { return false }
-        return aligned(location) || warp(point)
+    func hold(during motion: NSEvent) -> Bool {
+        // A session tap may report the original absolute position while
+        // physical deltas still move the displayed cursor. Pin on motion,
+        // even if that position (or a separate Quartz read) looks unchanged.
+        let moved = motion.deltaX != 0 || motion.deltaY != 0
+        if let location = motion.cgEvent?.location {
+            guard location.x.isFinite, location.y.isFinite else { return false }
+            if !aligned(location) { return warp(point) }
+        }
+        guard moved else { return true }
+        // The display can apply the last delta after this callback. Cover
+        // that race once on the existing timer, never after stop().
+        needsFinalPin = true
+        return warp(point)
     }
 
     func check() -> Bool {
         guard let current = read() else { return false }
-        if aligned(current) {
+        let pin = needsFinalPin
+        needsFinalPin = false
+        if !pin && aligned(current) {
             missedChecks = 0
             return true
         }
-        // Only verify on the timer. A new mouse sample may already have
-        // moved the pointer again. Count only corrections with no effect.
-        guard hold(at: current), let result = read() else { return false }
-        missedChecks = result == current ? missedChecks + 1 : 0
+        // Count failures on the timer, not per hardware sample. Movement
+        // from one wrong position to another is not a successful correction.
+        guard warp(point), let result = read() else { return false }
+        missedChecks = aligned(result) ? 0 : missedChecks + 1
         return missedChecks <= 3
     }
 }
@@ -171,7 +185,7 @@ final class DesktopHandoff {
         deliver(input)
         switch input.type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            if let cursor, let location = input.cgEvent?.location, !cursor.hold(at: location) {
+            if let cursor, !cursor.hold(during: input) {
                 finish(.unavailable(.cursor))
             }
         default: break
