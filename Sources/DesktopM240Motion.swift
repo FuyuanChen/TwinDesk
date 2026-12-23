@@ -10,6 +10,7 @@ struct M240SpeedProfile {
     private static let cuts = [225.0, 500, 1100, 2400, 5200, 11000]
     private var bands = Array(repeating: [Sample](), count: cuts.count + 1)
     private var curve: [Sample] = []
+    private var confidence: CGFloat = 1
     private(set) var learned = 0
 
     mutating func observe(speed: Double, gain: CGFloat) {
@@ -35,6 +36,7 @@ struct M240SpeedProfile {
             curve.append(Sample(speed: speed, gain: max(gain, curve.last?.gain ?? 0)))
         }
         learned = curve.count
+        confidence = 1
         extendEndpoints()
     }
 
@@ -49,7 +51,6 @@ struct M240SpeedProfile {
         // A single extreme slope needs corroboration. A bucket cut must
         // not make contradictory measurements of one speed look distinct.
         guard let recent = band.last, recent.speed == sample.speed, recent.gain == sample.gain,
-              abs(recent.gain - gain(at: recent.speed)) <= 0.5,
               bands.enumerated().allSatisfy({ i, history in
                   history.allSatisfy { other in
                       let nearby = abs(other.speed - recent.speed) <= 0.12 * max(other.speed, recent.speed)
@@ -57,7 +58,14 @@ struct M240SpeedProfile {
                   }
               })
         else { return self }
+        // Fade the influence of outliers rather than dropping from the
+        // measured value to the default at a single rounding boundary.
+        let base = Self.coldGain(at: recent.speed)
+        let delta = recent.gain - base
+        let confidence = min(1, max(0, (0.75 - abs(delta)) / 0.25))
+        guard confidence > 0 else { return self }
         var local = self
+        local.confidence = confidence
         local.curve = [recent]
         local.extendEndpoints()
         return local
@@ -78,13 +86,20 @@ struct M240SpeedProfile {
         }
     }
 
+    private static func coldGain(at speed: Double) -> CGFloat {
+        let t = max(0, min(1, (speed - 225) / 1775))
+        return 1 + 0.5 * t * t * (3 - 2 * t)
+    }
+
     func gain(at speed: Double) -> CGFloat {
-        guard let first = curve.first else {
-            // Conservative cold start. Small corrections stay at one point
-            // per count. Never extrapolate an unbounded high-speed gain.
-            let t = max(0, min(1, (speed - 225) / 1775))
-            return 1 + 0.5 * t * t * (3 - 2 * t)
-        }
+        guard let first = curve.first else { return Self.coldGain(at: speed) }
+        let fitted = interpolate(at: speed, startingAt: first)
+        guard confidence < 1 else { return fitted }
+        let base = Self.coldGain(at: speed)
+        return base + confidence * (fitted - base)
+    }
+
+    private func interpolate(at speed: Double, startingAt first: Sample) -> CGFloat {
         var lower = first
         for upper in curve {
             if speed <= upper.speed {
@@ -238,14 +253,21 @@ struct M240Motion {
                 filtered = min(32_000, length / period)
             } else if step {
                 filtered = min(32_000, travel / dt)
-            } else if fine && filtered > 1.25 * rate {
+            } else if fine && filtered > max(375, 1.25 * rate) {
                 // Don't bias ordinary low-speed quantization downward.
                 filtered = rate
             }
             // Shed stale acceleration quickly on small corrections. Limit
             // the extra braking on a large report to two points of travel.
             if fine || step { fall = max(fall, min(0.75, 2 / travel)) }
-            if step { rise = max(rise, min(0.75, 96 * dt)) }
+            if step {
+                rise = max(rise, min(0.75, 96 * dt))
+            } else if span <= 0.020 + tolerance, length >= 6, length > priorLength,
+                      travel > prior.length, filtered > 1.25 * previousSpeed {
+                // A gradual acceleration out of a turn can span several
+                // reports. A shorter interval alone must not raise the cap.
+                rise = min(0.35, 36 * dt)
+            }
             speed = filtered
         } else if first == nil, let priorLength, dt <= 0.020 + tolerance,
                   travel == length, min(length, priorLength) >= 6,

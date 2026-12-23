@@ -100,6 +100,12 @@ import AppKit
         var extreme = cold
         extreme.observe(speed: 125, gain: 2.5)
         precondition(extreme.forStroke((125, 2.5)).gain(at: 125) == cold.gain(at: 125))
+        for gain: CGFloat in [2, 2.000001, 2.249999, 2.25] {
+            var edge = cold
+            edge.observe(speed: 2000, gain: gain)
+            let expected: CGFloat = gain < 2.1 ? 2 : 1.5
+            precondition(abs(edge.forStroke((2000, gain)).gain(at: 2000) - expected) < 0.00001)
+        }
         var warm = learned
         warm.observe(speed: 2000, gain: 0.75)
         precondition(warm.forStroke((2000, 0.75)).gain(at: 2000) == 2)
@@ -184,6 +190,14 @@ import AppKit
     }
 
     static func fineReversal(_ profile: M240SpeedProfile) {
+        var ramp = stream(profile.gain(at: 250), profile)
+        for (i, dx) in (Array(repeating: 2, count: 12) + [4, 8, 12, 16, 16, 16, 16]).enumerated() {
+            let prior = ramp.gain
+            _ = ramp.handleM240(dx: dx, dy: 0, buttons: 0, wheel: 0, now: 1 + Double(i + 1) * 0.008)
+            precondition(ramp.gain >= prior && ramp.gain - prior <= 0.288001)
+            if dx == 16 && i > 15 { precondition(ramp.gain - prior <= 0.144001) }
+        }
+        precondition((1.9...2).contains(ramp.gain))
         for sign in [-1, 1] {
             for size in [1, 2] {
                 for axis in [(sign * size, 0), (0, sign * size), (sign * size, -sign * size)] {
