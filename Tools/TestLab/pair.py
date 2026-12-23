@@ -1,4 +1,5 @@
 """One isolated test. Only child endpoints are ever signalled."""
+import errno
 import os
 import secrets
 import select
@@ -107,19 +108,33 @@ def soak(a, b, seconds):
     b.ended()
 
 
+def loopback_port():
+    # Port 0 puts the listener in macOS's outbound ephemeral range. A
+    # connection can take that port between our probe and B's TCP listen.
+    # Use a separate test range and check both transports before launching.
+    for _ in range(32):
+        port = 21000 + secrets.randbelow(5000)
+        addr = ("127.0.0.1", port)
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
+                udp.bind(addr)
+                tcp.bind(addr)
+                return port
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+    raise RuntimeError("no free loopback test port")
+
+
 def play(binary, scenario, seconds):
-    # Reserve an ephemeral loopback port usable by both UDP discovery and TCP.
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
-        udp.bind(("127.0.0.1", 0))
-        addr = udp.getsockname()
-        tcp.bind(addr)
+    port = loopback_port()
     code = f"{secrets.randbelow(1_000_000):06}"
-    b = Peer(binary, "B", addr[1])
+    b = Peer(binary, "B", port)
     a = None
     try:
         b.send(code)
         b.expect("LISTENING")
-        a = Peer(binary, "A", addr[1])
+        a = Peer(binary, "A", port)
         a.send(code)
         a.expect("ACTIVE")
         b.expect("ACTIVE")

@@ -78,8 +78,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private var stream: DesktopStream?
     private var deadline: TimeInterval = 0
     private var fraction: CGFloat = 0.5
-    private var hidden = false
-    private var detached = false
+    private var panel: DesktopCursorPanel?
+    private var pointer: DesktopPointerLock?
     var canEnter: () -> Bool = { true }
     var emergencyStop: (() -> Void)?
     var engaged: Bool { entryScreen != nil }
@@ -181,6 +181,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                 nextPermissionCheck = now + 0.125
                 if let reason = DesktopHandoff.blocker { return interrupted(reason) }
             }
+            guard panel?.update(now: now, park: handoff.parkCursor) == true else { return interrupted(.cursor) }
             guard handoff.checkCursor() else { return interrupted(.cursor) }
             capsLock.tick()
             emit(stream?.flush(now: now) ?? [])
@@ -215,6 +216,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let foreground = NSApp.isActive && !NSApp.isHidden && NSApp.keyWindow?.isVisible == true &&
             NSApp.keyWindow?.isMiniaturized == false
         guard lease.acquire(background: backgroundEnabled, foreground: foreground) else { return }
+        guard DesktopPointerLock.shared.recover() else {
+            lease.release()
+            return activationFailed(.restore)
+        }
         watcher?.stop()
         watcher = nil
         startControlTimer()
@@ -233,7 +238,11 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     private func startHandoff(on screen: CaptureScreen) {
-        guard let cursor = DesktopCursorAnchor(on: screen) else { return interrupted(.cursor) }
+        guard let display = NSScreen.screens.first(where: {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == screen.id
+        }), let panel = DesktopCursorPanel(on: screen, visibleFrame: display.visibleFrame, at: NSEvent.mouseLocation),
+              let cursor = DesktopCursorAnchor(on: screen)
+        else { return interrupted(.cursor) }
         let transfer = DesktopHandoff(cursor: cursor)
         transfer.deliver = { [weak self, weak transfer] event in
             guard let self, let transfer, self.handoff === transfer, self.stream != nil else { return }
@@ -250,17 +259,19 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if let reason = transfer.start() { return interrupted(reason) }
         handoff = transfer
         nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.125
-        // Hiding may require focus. Keep the anchor across app switches
-        // without activating TwinDesk or relying on foreground detachment.
-        hidden = CGDisplayHideCursor(screen.id) == .success
+        // Install the filter first. The timer moves the pointer off the edge
+        // only after WindowServer confirms the nonactivating panel owns it.
+        self.panel = panel
+        panel.present()
+        pointer = DesktopPointerLock.shared
+        pointer?.acquire()
         guard transfer.checkCursor() else { return interrupted(.cursor) }
         beginStream()
     }
 
     private func interrupted(_ reason: DesktopHandoff.Failure) {
         // Losing the anchor isn't a crossing. Release A where it is.
-        leave(reposition: reason != .cursor)
-        activationFailed(reason)
+        leave(reposition: reason != .cursor, failure: reason)
     }
 
     private func disconnect() {
@@ -275,9 +286,11 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         guard overlay.receivesMouse(at: point) else { return }
         // Keep the cursor where the overlay received it. A warp to the
         // centre can contaminate the next relative mouse delta on macOS.
-        hidden = CGDisplayHideCursor(overlay.entryScreen.id) == .success
-        detached = CGAssociateMouseAndMouseCursorPosition(0) == .success
-        guard hidden, detached else { return session.stop("无法接管本机指针，已结束控制") }
+        pointer = DesktopPointerLock.shared
+        pointer?.acquire()
+        guard pointer?.hidden == true, pointer?.detached == true else {
+            return session.stop("无法接管本机指针，已结束控制")
+        }
         guard overlay.receivesMouse(at: NSEvent.mouseLocation) else { return leave() }
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseUp, .leftMouseDragged,
             .rightMouseDown, .rightMouseUp, .rightMouseDragged, .otherMouseDown, .otherMouseUp,
@@ -324,7 +337,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if let window, window === (notification.object as? NSWindow), stream != nil { leave() }
     }
 
-    private func leave(notify: Bool = true, reposition: Bool = true) {
+    private func leave(notify: Bool = true, reposition: Bool = true, failure: DesktopHandoff.Failure? = nil) {
         guard let screen = entryScreen else { return }
         entryScreen = nil
         let wasControlling = stream != nil
@@ -348,12 +361,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let destination = reposition && CGDisplayIsActive(screen.id) != 0 &&
             CGDisplayBounds(screen.id) == screen.bounds ? stream?.returnPoint(on: screen) : nil
         stream = nil
-        let restored = DesktopCursorAnchor.restore(to: destination, detached: detached)
-        detached = false
-        if hidden {
-            CGDisplayShowCursor(CGDisplayIsActive(screen.id) != 0 ? screen.id : CGMainDisplayID())
-            hidden = false
-        }
+        panel?.dismiss()
+        panel = nil
+        let restored = pointer?.release(to: destination) ?? true
+        pointer = nil
         overlay?.orderOut(nil)
         lease.release()
         if wasControlling && notify {
@@ -361,9 +372,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             if let edgeFrame { session.send(edgeFrame) }
             session.send(.leave)
             changed(false)
-            if !restored { activationFailed(.restore) }
-            else if capsLock.failed { activationFailed(.capsLock) }
         }
+        if !restored { activationFailed(.restore) }
+        else if let failure { activationFailed(failure) }
+        else if wasControlling && notify && capsLock.failed { activationFailed(.capsLock) }
         watchEdge(returnedAt: wasControlling ? ProcessInfo.processInfo.systemUptime : nil)
     }
 

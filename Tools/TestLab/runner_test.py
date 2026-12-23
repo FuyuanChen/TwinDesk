@@ -1,5 +1,6 @@
 """Check reporting and process cleanup without Swift, system input or networking."""
 from contextlib import redirect_stdout
+import errno
 import io
 import json
 from pathlib import Path
@@ -7,8 +8,29 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from pair import loopback_port
 from runner import Run
+
+
+class PortTests(unittest.TestCase):
+    def test_checks_both_transports_before_starting(self):
+        with patch("pair.secrets.randbelow", side_effect=[1, 2, 3]), patch("pair.socket.socket") as create:
+            bind = create.return_value.__enter__.return_value.bind
+            busy = OSError(errno.EADDRINUSE, "busy")
+            bind.side_effect = [busy, None, busy, None, None]
+            self.assertEqual(loopback_port(), 21003)
+            self.assertEqual([call.args[0] for call in bind.call_args_list],
+                             [("127.0.0.1", p) for p in (21001, 21002, 21002, 21003, 21003)])
+
+    def test_permission_errors_are_not_retried(self):
+        with patch("pair.socket.socket") as create:
+            bind = create.return_value.__enter__.return_value.bind
+            bind.side_effect = PermissionError(errno.EACCES, "denied")
+            with self.assertRaises(PermissionError):
+                loopback_port()
+            self.assertEqual(bind.call_count, 1)
 
 
 class RunnerTests(unittest.TestCase):

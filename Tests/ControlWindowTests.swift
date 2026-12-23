@@ -60,6 +60,73 @@ struct ControlWindowTests {
             control.orderOut(nil)
         }
         print("PASS: transparent pointer window receives hits at left, right and manual entry, no shade or badge")
+        testBackgroundPanel(display, visible: screen.visibleFrame)
+    }
+
+    // Use real WindowServer hit-testing, but substitute the cursor image
+    // and position. The test process must never affect the physical mouse.
+    static func testBackgroundPanel(_ screen: CaptureScreen, visible: CGRect) {
+        let frame = screen.frame
+        for hidden in [false, true] {
+            if hidden { NSApp.hide(nil) }
+            for x in [frame.minX, frame.maxX - 1] {
+                let entry = CGPoint(x: x, y: frame.midY)
+                var position = CGPoint(x: x, y: screen.bounds.midY)
+                var selected: NSCursor?
+                let panel = DesktopCursorPanel(on: screen, visibleFrame: visible, at: entry,
+                                               selectCursor: { selected = $0 })!
+                let anchor = DesktopCursorAnchor(on: screen, read: { position }, warp: { target in
+                    precondition(selected === DesktopCursorPanel.blank && target == panel.target)
+                    position = target
+                    return true
+                })!
+                let transfer = DesktopHandoff(cursor: anchor)
+                precondition(!panel.canBecomeKey && !panel.canBecomeMain && !panel.canHide)
+                precondition(!panel.isOpaque && !panel.hasShadow && panel.backgroundColor.alphaComponent == 0)
+                precondition(visible.contains(panel.frame) && !panel.frame.contains(entry))
+                precondition(panel.frame.width <= 48 && panel.frame.height <= 48)
+                let wasHidden = NSApp.isHidden
+                panel.present()
+                let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+                while !panel.parked {
+                    precondition(ProcessInfo.processInfo.systemUptime < deadline)
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
+                    precondition(panel.update(now: ProcessInfo.processInfo.systemUptime, park: transfer.parkCursor))
+                }
+                precondition(!NSApp.isActive && NSApp.isHidden == wasHidden && !panel.isKeyWindow)
+                precondition(position == panel.target && transfer.checkCursor())
+                precondition(panel.update(now: ProcessInfo.processInfo.systemUptime + 0.25) { _ in fatalError("duplicate parking") })
+                selected = .arrow // another app reasserted its cursor without changing location
+                panel.refreshCursor()
+                precondition(selected === DesktopCursorPanel.blank)
+                // Remove our own hit region to model a Space change. No
+                // other app, actual input or desktop settings are touched.
+                panel.ignoresMouseEvents = true
+                let center = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
+                while NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == panel.windowNumber {
+                    precondition(ProcessInfo.processInfo.systemUptime < deadline)
+                    RunLoop.current.run(until: Date(timeIntervalSinceNow: DesktopEdge.tickInterval))
+                }
+                let lost = ProcessInfo.processInfo.systemUptime + 1
+                precondition(panel.update(now: lost, park: transfer.parkCursor))
+                precondition(!panel.update(now: lost + 2, park: transfer.parkCursor))
+                transfer.stop()
+                panel.dismiss()
+                panel.refreshCursor()
+                precondition(!panel.isVisible && selected === NSCursor.arrow)
+                precondition(!transfer.parkCursor(at: panel.target) && !panel.update(now: ProcessInfo.processInfo.systemUptime, park: transfer.parkCursor))
+            }
+        }
+        print("PASS: nonactivating cursor panel owns both park points before parking, restores on teardown")
+
+        let external = CaptureScreen(id: 42, frame: CGRect(x: -1600, y: 500, width: 1600, height: 900),
+                                    bounds: CGRect(x: -1600, y: -400, width: 1600, height: 900))
+        let visibleArea = CGRect(x: -1510, y: 500, width: 1510, height: 860)
+        let panel = DesktopCursorPanel(on: external, visibleFrame: visibleArea,
+                                       at: CGPoint(x: -1600, y: 1400), selectCursor: { _ in })!
+        precondition(visibleArea.contains(panel.frame) && panel.target == CGPoint(x: -1462, y: -312))
+        precondition(DesktopCursorPanel(on: external, visibleFrame: .zero, at: .zero) == nil)
+        print("PASS: park inside the external display's usable area, away from Dock and hot corners")
     }
 
     static func testMenu() {

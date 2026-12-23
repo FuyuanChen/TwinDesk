@@ -5,6 +5,78 @@ import Carbon.HIToolbox
 // routing decisions with locally constructed events through the B test sink.
 @main
 struct DesktopHandoffTests {
+    static func testPointerLock() {
+        let landing = CGPoint(x: -83, y: 120)
+        var calls = [String]()
+        var rejected = Set<String>()
+        var retries = [() -> Void]()
+        func attempt(_ operation: String) -> Bool {
+            calls.append(operation)
+            return !rejected.contains(operation)
+        }
+        let lock = DesktopPointerLock(
+            setHidden: { attempt($0 ? "hide" : "show") },
+            associate: { attempt($0 ? "connect" : "detach") },
+            warp: { precondition($0 == landing); return attempt("warp") },
+            schedule: { delay, retry in precondition(delay > 0); retries.append(retry) })
+
+        lock.acquire()
+        lock.acquire()
+        precondition(lock.recover() && lock.hidden && lock.detached)
+        precondition(lock.release(to: landing) && lock.release(to: landing))
+        precondition(calls == ["hide", "detach", "warp", "connect", "show"] && retries.isEmpty)
+        precondition(!lock.hidden && !lock.detached)
+
+        // An inactive process can be refused both operations. No hide
+        // count or explicit detachment is then owed to WindowServer.
+        calls = []
+        rejected = ["hide", "detach", "connect"]
+        lock.acquire()
+        precondition(!lock.hidden && !lock.detached && lock.release(to: landing))
+        precondition(calls == ["hide", "detach", "warp", "connect"] && retries.isEmpty)
+
+        calls = []
+        rejected = ["connect"]
+        lock.acquire()
+        precondition(!lock.release(to: landing) && lock.detached && !lock.hidden)
+        precondition(calls == ["hide", "detach", "warp", "connect", "show"] && retries.count == 3)
+        let old = retries
+        retries = []
+        calls = []
+        lock.acquire() // No fresh capture until the failed connection is restored.
+        old[0]()
+        rejected = []
+        precondition(lock.recover() && calls == ["connect", "connect"])
+        calls = []
+        lock.acquire()
+        old[1]()
+        precondition(lock.recover() && calls == ["hide", "detach"])
+        rejected = ["show"]
+        precondition(!lock.release(to: nil) && lock.hidden && !lock.detached)
+        old[2]() // Cannot retry a later session's failed show.
+        precondition(calls == ["hide", "detach", "connect", "show"] && retries.count == 3)
+        calls = []
+        rejected = []
+        for retry in retries { retry() }
+        precondition(calls == ["show"] && lock.recover())
+
+        // Even if the final warp fails, reconnect and show independently.
+        calls = []
+        retries = []
+        rejected = ["warp", "connect", "show"]
+        lock.acquire()
+        precondition(!lock.release(to: landing) && lock.detached && lock.hidden)
+        precondition(calls == ["hide", "detach", "warp", "connect", "show"])
+        calls = []
+        rejected = ["connect"]
+        for retry in retries { retry() }
+        precondition(calls == ["connect", "show", "connect", "connect"] && retries.count == 3)
+        precondition(lock.detached && !lock.hidden && !lock.recover())
+        rejected = []
+        precondition(lock.recover() && !lock.detached)
+        print("PASS: balanced pointer lock, bounded independent recovery, no repeated warp or stale retries")
+    }
+
     static func testCursorAnchor() {
         let source = CGEventSource(stateID: .privateState)
         let screen = CaptureScreen(id: 23, frame: CGRect(x: -1600, y: 400, width: 1600, height: 1000),
@@ -138,6 +210,36 @@ struct DesktopHandoffTests {
             }
         }
         print("PASS: stale absolute positions, 200 points on B with A still, then 2 on B and 8 on A")
+
+        for side: DesktopSide in [.left, .right] {
+            let sign: Int64 = side == .left ? 1 : -1
+            let entry = CGPoint(x: side == .left ? -1600 : -1, y: -120)
+            let target = CGPoint(x: entry.x + CGFloat(sign * 48), y: entry.y + 52)
+            var local = entry
+            var delivered = [CGPoint]()
+            let anchor = DesktopCursorAnchor(on: screen, read: { local }, warp: { local = $0; return true })!
+            let transfer = DesktopHandoff(cursor: anchor)
+            transfer.deliver = { delivered.append(CGPoint(x: $0.deltaX, y: $0.deltaY)) }
+            precondition(!transfer.parkCursor(at: .zero) && local == entry)
+            transfer.forward(motion(.mouseMoved, at: entry, dx: -10 * sign, dy: 2))
+            precondition(transfer.parkCursor(at: target) && local == target)
+            transfer.forward(motion(.mouseMoved, at: target, dx: -3 * sign, dy: 0))
+            let merged = motion(.mouseMoved, at: target, dx: 46 * sign, dy: 55)
+            transfer.forward(merged)
+            transfer.forward(merged) // Only one sample can contain the jump.
+            precondition(delivered == [CGPoint(x: -10 * Int(sign), y: 2), CGPoint(x: -3 * Int(sign), y: 0),
+                                       CGPoint(x: -2 * Int(sign), y: 3), CGPoint(x: 46 * Int(sign), y: 55)])
+            transfer.stop()
+            precondition(!transfer.parkCursor(at: entry) && local == target)
+            local = entry
+            let second = DesktopCursorAnchor(on: screen, read: { local }, warp: { local = $0; return true })!
+            precondition(second.park(at: target))
+            let fast = motion(.mouseMoved, at: target, dx: 48 * sign, dy: 52).cgEvent!
+            fast.setDoubleValueField(.eventUnacceleratedPointerMovementX, value: Double(32 * sign))
+            let real = NSEvent(cgEvent: fast)!
+            precondition(second.remoteInput(real).deltaX == CGFloat(48 * sign))
+        }
+        print("PASS: only remove a matched parking delta once, preserve physical motion in both directions")
 
         let manual = CGPoint(x: -650, y: 202.5)
         var position: CGPoint? = manual
@@ -335,6 +437,7 @@ struct DesktopHandoffTests {
     }
 
     static func main() {
+        testPointerLock()
         testCapsLock()
         testCursorAnchor()
         testReturnMotion()

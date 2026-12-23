@@ -49,7 +49,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func suspend(_ note: Notification) {
         if let previous = wakeEvents[note.name] {
             suspendedBy.remove(previous)
-            if suspendedBy.isEmpty { view.resumeAfterWake() }
+            if suspendedBy.isEmpty {
+                DesktopPointerLock.shared.recover()
+                view.resumeAfterWake()
+            }
         } else {
             suspendedBy.insert(note.name)
             view.suspend()
@@ -60,7 +63,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeFirstResponder(view)
         view.regainedFocus()
     }
-    func applicationDidBecomeActive(_ notification: Notification) { view.regainedFocus() }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        DesktopPointerLock.shared.recover()
+        view.regainedFocus()
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !flag else { return true }
         view.showWindow()
@@ -79,7 +85,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         sender.orderOut(nil)
         return false
     }
-    func applicationWillTerminate(_ notification: Notification) { view.end() }
+    func applicationWillTerminate(_ notification: Notification) {
+        view.end()
+        DesktopPointerLock.shared.recover()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool { true }
 }
 @main

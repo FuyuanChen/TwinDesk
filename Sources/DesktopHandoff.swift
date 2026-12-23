@@ -1,6 +1,75 @@
 import AppKit
 import Carbon.HIToolbox
 
+/// The main run loop owns one cursor across all sessions. Only unbalanced
+/// hide and detach calls survive release, never a session or a warp target.
+final class DesktopPointerLock {
+    static let shared = DesktopPointerLock()
+    private(set) var hidden = false
+    private(set) var detached = false
+    private var active = false
+    private var generation = 0
+    private let setHidden: (Bool) -> Bool
+    private let associate: (Bool) -> Bool
+    private let warp: (CGPoint) -> Bool
+    private let schedule: (TimeInterval, @escaping () -> Void) -> Void
+
+    init(setHidden: @escaping (Bool) -> Bool = {
+             ($0 ? CGDisplayHideCursor(CGMainDisplayID()) : CGDisplayShowCursor(CGMainDisplayID())) == .success
+         }, associate: @escaping (Bool) -> Bool = {
+             CGAssociateMouseAndMouseCursorPosition($0 ? 1 : 0) == .success
+         }, warp: @escaping (CGPoint) -> Bool = DesktopCursorAnchor.returnWarp,
+         schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = {
+             DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1)
+         }) {
+        self.setHidden = setHidden
+        self.associate = associate
+        self.warp = warp
+        self.schedule = schedule
+    }
+
+    func acquire() {
+        guard !active, !hidden, !detached else { return }
+        generation &+= 1
+        active = true
+        hidden = setHidden(true)
+        detached = associate(false)
+    }
+
+    private func reconnect() -> Bool {
+        guard associate(true) else { return false }
+        detached = false
+        return true
+    }
+
+    private func showIfNeeded() {
+        if hidden && setHidden(false) { hidden = false }
+    }
+
+    func release(to point: CGPoint?) -> Bool {
+        guard active else { return recover() }
+        let restored = DesktopCursorAnchor.restore(to: point, detached: detached, warp: warp, associate: reconnect)
+        showIfNeeded()
+        active = false
+        guard detached || hidden else { return restored }
+        for delay in [0.05, 0.25, 1.0] {
+            schedule(delay) { [weak self, generation] in
+                guard let self, self.generation == generation else { return }
+                self.recover()
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    func recover() -> Bool {
+        guard !active else { return true }
+        if detached { _ = reconnect() }
+        showIfNeeded()
+        return !detached && !hidden
+    }
+}
+
 /// One owner for the process's keyboard and pointer, including the interval
 /// between requesting a foreground window and receiving its first event.
 /// Both capture modes acquire and release on the main run loop.
@@ -19,16 +88,19 @@ final class DesktopCaptureLease {
 }
 
 /// Swallowing a session event keeps it out of local apps, but WindowServer
-/// can still move A's cursor. Keep one fixed Quartz position for this crossing.
+/// can still move A's cursor. Hold the entry point until the panel is ready.
 /// B's position and AppKit's bottom-up screen coordinates never enter here.
 final class DesktopCursorAnchor {
-    private let point: CGPoint
+    private var point: CGPoint
+    private let bounds: CGRect
     private let read: () -> CGPoint?
     private let warp: (CGPoint) -> Bool
     private var missedChecks = 0
+    private var parked = false
     private var needsFinalPin = false
+    private var parkingMove: (delta: CGPoint, expires: TimeInterval, samples: Int)?
 
-    private static func returnWarp(_ point: CGPoint) -> Bool {
+    fileprivate static func returnWarp(_ point: CGPoint) -> Bool {
         // Keep the session source alive for the warp. Request no local
         // input suppression on this source, without changing system settings.
         let source = CGEventSource(stateID: .combinedSessionState)
@@ -45,8 +117,7 @@ final class DesktopCursorAnchor {
         let moved = point.map(warp) ?? false
         if moved || detached {
             let connected = associate()
-            // macOS can deny association to an inactive app. Only the
-            // foreground capture explicitly detached the physical device.
+            // Reconnection is required only if our detach succeeded.
             if detached && !connected { return false }
         }
         return point == nil || moved
@@ -55,14 +126,49 @@ final class DesktopCursorAnchor {
     init?(on screen: CaptureScreen,
           read: @escaping () -> CGPoint? = { CGEvent(source: nil)?.location },
           warp: ((CGPoint) -> Bool)? = nil) {
-        guard let point = read(), screen.bounds.contains(point) else { return nil }
-        self.point = point
+        guard let entry = read(), screen.bounds.contains(entry) else { return nil }
+        self.point = entry
+        self.bounds = screen.bounds
         self.read = read
         self.warp = warp ?? { position in
             // A display can disappear before the layout notification arrives.
             CGDisplayIsActive(screen.id) != 0 && CGDisplayBounds(screen.id) == screen.bounds &&
                 CGWarpMouseCursorPosition(position) == .success
         }
+    }
+
+    func park(at target: CGPoint) -> Bool {
+        guard !parked, bounds.contains(target), let current = read(), warp(target) else { return false }
+        let jump = CGPoint(x: (target.x - current.x).rounded(), y: (target.y - current.y).rounded())
+        if max(abs(jump.x), abs(jump.y)) >= 32 {
+            parkingMove = (jump, ProcessInfo.processInfo.systemUptime + 0.04, 3)
+        }
+        point = target
+        parked = true
+        missedChecks = 0
+        needsFinalPin = false
+        return true
+    }
+
+    // A reposition can be included in the next physical mouse delta.
+    // Remove at most one matching jump, retaining any coalesced real motion.
+    // Never subtract it from ordinary moves or from a later trip back to A.
+    func remoteInput(_ input: NSEvent) -> NSEvent {
+        guard var pending = parkingMove else { return input }
+        guard input.type == .mouseMoved, ProcessInfo.processInfo.systemUptime <= pending.expires,
+              let event = input.cgEvent else { parkingMove = nil; return input }
+        pending.samples -= 1
+        parkingMove = pending.samples > 0 ? pending : nil
+        let dx = input.deltaX - pending.delta.x
+        let dy = input.deltaY - pending.delta.y
+        guard aligned(event.location), abs(dx) <= 8, abs(dy) <= 8 else { return input }
+        let rawX = event.getDoubleValueField(.eventUnacceleratedPointerMovementX)
+        let rawY = event.getDoubleValueField(.eventUnacceleratedPointerMovementY)
+        guard abs(rawX) <= 8, abs(rawY) <= 8, let corrected = event.copy() else { return input }
+        parkingMove = nil
+        corrected.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx.rounded()))
+        corrected.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy.rounded()))
+        return NSEvent(cgEvent: corrected) ?? input
     }
 
     private func aligned(_ current: CGPoint) -> Bool {
@@ -80,10 +186,10 @@ final class DesktopCursorAnchor {
             if !aligned(location) { return warp(point) }
         }
         guard moved else { return true }
-        // The display can apply the last delta after this callback. Cover
-        // that race once on the existing timer, never after stop().
+        // With a blank cursor over our panel, coalesce same-position pins
+        // on the control timer. Still correct any reported drift immediately.
         needsFinalPin = true
-        return warp(point)
+        return parked || warp(point)
     }
 
     func check() -> Bool {
@@ -176,13 +282,14 @@ final class DesktopHandoff {
     // Also called by the control timer for cursor updates that arrive
     // after the tap callback, including the final movement in a burst.
     func checkCursor() -> Bool { cursor?.check() == true }
+    func parkCursor(at target: CGPoint) -> Bool { cursor?.park(at: target) == true }
 
     func forward(_ input: NSEvent) {
-        guard cursor != nil else { return }
+        guard let remote = cursor?.remoteInput(input) else { return }
         // Consume the original relative deltas even for coalesced frames.
         // Delivery may synchronously return to A or disconnect and clear
         // cursor. Never undo the return warp in that case.
-        deliver(input)
+        deliver(remote)
         switch input.type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             if let cursor, !cursor.hold(during: input) {
