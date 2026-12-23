@@ -224,6 +224,11 @@ final class DesktopEdgeWatcher {
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let controller = M240Controller(defaults: defaults)
+        if mode == "adaptiveBurst" || mode == "linearBurst" {
+            precondition(controller.adaptiveMotion)
+            if mode == "linearBurst" { controller.adaptiveMotion = false }
+            controller.reverseWheel = false
+        }
         let stats = M240Metrics()
         controller.metrics = stats
         controller.enabled = true
@@ -327,6 +332,20 @@ final class DesktopEdgeWatcher {
         precondition(Device.currentPanel == nil && Device.position == entry && Device.pins.isEmpty)
         precondition(!Device.quartzHide && Device.temporaryHide)
         switch mode {
+        case "adaptiveBurst", "linearBurst":
+            precondition(session.frames.first == .desktop(.move(20, 450)))
+            waitFor(session.frames.last == .desktop(.scroll(12, 0)))
+            guard let final = session.receiverPosition else { fatalError("no received motion") }
+            let linearX: CGFloat = 20 + 14 * 16
+            precondition(final.y == 450 && final.x < session.desktopSize.width - 1)
+            precondition(mode == "adaptiveBurst" ? final.x > linearX : final.x == linearX,
+                         "\(mode) receiver=\(final) expected linear X=\(linearX)")
+            precondition(stats.adaptiveReports == (mode == "adaptiveBurst" ? 14 : 0))
+            precondition(stats.fixedReports == (mode == "linearBurst" ? 14 : 0))
+            precondition(stats.motionTimes.reduce(0, +) == 14 && stats.motionTimes[2] >= 13)
+            precondition(Device.position == entry && Device.temporaryHide && Device.currentPanel == nil)
+            precondition(capture.engaged && controller.active && Device.tap != nil)
+            Device.tap?.finish(.returnLocal)
         case "left", "right", "ten", "tenLeft":
             waitFor(!capture.engaged)
             precondition(Device.returns.count == 1 && Device.position.x == entry.x + (isLeft ? 8 : -8),
@@ -391,11 +410,15 @@ final class DesktopEdgeWatcher {
         precondition(Device.pins.isEmpty && !Device.temporaryHide && !Device.quartzHide)
         if mode != "unplug" { precondition(failures.isEmpty) }
         let expected: [String: M240Metrics.Return] = ["escape": .escape, "trackpad": .pointer,
+            "adaptiveBurst": .escape, "linearBurst": .escape,
             "drift": .drift, "unplug": .worker, "settings": .configuration]
         precondition(stats.returns == [expected[mode] ?? .edge: 1])
         precondition(stats.grants == 1 && stats.starts == 1 && stats.grantTimes.reduce(0, +) == 1)
         precondition(stats.suppressed == (mode == "tailInputs" ? 2 : 0))
-        if expected[mode] == nil {
+        if mode == "adaptiveBurst" || mode == "linearBurst" {
+            precondition(stats.firstReports == 1 && stats.manualGrants == 1 && stats.manualStarts == 1)
+            precondition(stats.estimates.isEmpty && Device.tap == nil)
+        } else if expected[mode] == nil {
             precondition(stats.firstReports == 1 && stats.estimates[.unit] == 1 && stats.manualStarts == 0)
             precondition(stats.gains == [0, 1, 0] && stats.overflow == (mode.hasPrefix("ten") ? [0, 1, 0] : [0, 0, 1]))
         } else {
@@ -428,6 +451,9 @@ final class DesktopEdgeWatcher {
             m240(.right, mode: "exactPush")
             print("PASS: exact seam return and immediate outward reentry from a stationary A cursor")
             print("PASS: 16 M240 sessions, real IPC, no overlay, temporary hide, 2+8 plus queued deltas, Esc, local takeover, unplug and settings")
+            m240(.right, mode: "adaptiveBurst")
+            m240(.right, mode: "linearBurst")
+            print("PASS: queued 125 Hz M240 reports over real IPC, adaptive and linear travel, wheel order and Esc return")
             for side: DesktopSide in [.left, .right] {
                 let outer = box.offsetBy(dx: side == .left ? -box.width : box.width, dy: 0)
                 Device.simulated = [CaptureScreen(id: 123, frame: box, bounds: box),

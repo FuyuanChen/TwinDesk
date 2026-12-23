@@ -86,8 +86,15 @@ struct M240MenuTests {
             precondition(has(n == 2 ? "只连接一只" : controller.status))
         }
         precondition(branch.testRequests == 2 && branch.testSettings == 1)
+        precondition(controller.adaptiveMotion && menu.item(withTitle: "自适应鼠标速度")?.state == .on)
+        click("自适应鼠标速度")
+        update()
+        precondition(menu.item(withTitle: "自适应鼠标速度")?.state == .off)
         click("M240 B 自然滚动")
         let reopened = M240Controller(defaults: defaults)
+        precondition(!reopened.adaptiveMotion)
+        click("自适应鼠标速度")
+        precondition(reopened.adaptiveMotion)
         precondition(reopened.enabled && reopened.reverseWheel && !reopened.active && !reopened.isReady)
         update()
         precondition(controller.metrics == nil && has("开启本次测试汇总"))
@@ -103,6 +110,9 @@ struct M240MenuTests {
         stats.ready(now: 6.040)
         stats.ready(now: 6.050)
         stats.emergency(.directed)
+        stats.speedSamples = 2
+        for delay in [0.001, 0.004, 0.012] { stats.motion(delay: delay, adaptive: delay < 0.012) }
+        precondition(stats.motionTimes == [1, 1, 1] && stats.adaptiveReports == 2 && stats.fixedReports == 1)
         precondition(stats.grantTimes == [0, 1, 0] && stats.firstTimes == [0, 0, 1])
         precondition(stats.readyTimes == [0, 0, 1] && stats.suppressed == 2)
         desk.scene = .home
@@ -110,6 +120,8 @@ struct M240MenuTests {
         let summary = menu.item(withTitle: "本次测试汇总")!.submenu!
         precondition(summary.items.contains { $0.title.contains("保留后续位移 1") })
         precondition(summary.items.contains { $0.title.contains("窗口 1") })
+        precondition(summary.items.contains { $0.title.contains("自适应 2 · 固定 1") })
+        precondition(summary.items.contains { $0.title.contains("本次采纳 2 份 · 最近可用 0 档") })
         let clear = summary.item(withTitle: "停止并清空汇总")!
         precondition(clear.isEnabled && clear.target === branch)
         _ = branch.perform(clear.action!)

@@ -102,6 +102,8 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
         if let landing = controller.landingStatus { add(landing) }
         if let lastAttempt = controller.lastAttempt { add(lastAttempt) }
         menu.addItem(.separator())
+        add("自适应鼠标速度", #selector(toggleMotion))
+        menu.items.last?.state = controller.adaptiveMotion ? .on : .off
         add("M240 B 自然滚动", #selector(toggleWheel))
         menu.items.last?.state = controller.reverseWheel ? .on : .off
         if controller.metrics == nil {
@@ -132,6 +134,9 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
         line("收到独占首包 \(m.firstReports) · 忽略交接按键或滚轮 \(m.suppressed) 份")
         let measured = m.overflow.reduce(0, +)
         line("触边余量可估 \(measured) · 从接缝进入 \(m.starts - m.manualStarts - measured)")
+        line("移动报告 · 自适应 \(m.adaptiveReports) · 固定 \(m.fixedReports)")
+        line("速度校准 · 本次采纳 \(m.speedSamples) 份 · 最近可用 \(m.learnedBands) 档")
+        line("A 回调至处理 <4 / 4–12 / ≥12 ms　\(groups(m.motionTimes))")
         line("倍率拟合 \(count(.calibrated)) · 默认倍率 \(count(.unit)) · 贴边重入 \(count(.reentry))")
         line("时序不确定 · 保留后续位移 \(count(.uncertain)) · 退到接缝 \(count(.uncertainBoundary))")
         line("无有效时间样本 \(count(.noSamples)) · 样本无效 \(count(.invalid)) · 缺少屏内点 \(count(.noAnchor))")
@@ -161,6 +166,11 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
     @objc private func disable() {
         controller.enabled = false
         cachedTargets = nil
+    }
+
+    @objc private func toggleMotion() {
+        guard let desk, canConfigure(desk), controller.enabled else { return }
+        controller.adaptiveMotion.toggle()
     }
 
     @objc private func toggleWheel() {

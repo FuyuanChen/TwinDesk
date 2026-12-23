@@ -79,6 +79,28 @@ import Foundation
         controller.end()
         precondition(controller.lastAttempt == "上次独占已释放")
         print("PASS: startup guard and matching a delayed first horizontal report")
+        start("timedBurst")
+        var times = [TimeInterval]()
+        let beforeBurst = now
+        precondition(controller.begin(direction: 0, report: { frame in
+            reports.append(frame)
+            times.append(controller.motionTime)
+        }, interrupted: { preconditionFailure("unexpected burst interruption") }) == .exclusive)
+        precondition(controller.motionTime == 0)
+        wait(times.count == 11, "timed burst missing or repeated input")
+        precondition(times.first! >= beforeBurst && times.last! <= now && times == times.sorted())
+        for (stamp, ms) in zip(times, [0, 8, 16, 16, 16, 24]) {
+            precondition(abs(stamp - times[0] - Double(ms) / 1000) < 1e-8, "IPC changed report cadence")
+        }
+        precondition(times[6] > times[5])
+        precondition(reports.map(\.dx) == [1, 2, 3, 4, 5, 6, 7, 7, 7, 7, 7])
+        precondition(reports.map(\.dy) == [0, -1, -2, -3, -4, -5, -6, -6, -6, -6, -6])
+        precondition(reports.map(\.buttons) == [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+        precondition(reports.map(\.wheel) == [0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0])
+        controller.end()
+        wait(controller.isReady, "timed burst did not release")
+        reports.removeAll()
+        print("PASS: batched IPC preserves callback spacing, ordered input and equal, reversed or invalid clocks")
         start("motion")
         precondition(enter(-1) == .skip && !controller.active)
         precondition(controller.lastAttempt?.contains("未匹配") == true)
@@ -121,6 +143,15 @@ import Foundation
             controller.enabled = false
             wait(enter() == .ordinary, "fallback before stuck child exits")
         }
+        start("stale")
+        var staleInterruptions = 0
+        precondition(controller.begin(direction: 0, report: { _ in
+            preconditionFailure("stale input replayed")
+        }, interrupted: { staleInterruptions += 1 }) == .exclusive)
+        wait(!controller.active, "stale callback incorrectly re-dated on send")
+        precondition(staleInterruptions == 1 && controller.motionTime == 0)
+        verifyRecovery("stale input did not rearm")
+        print("PASS: stale callbacks interrupt once, never replay and release before rearming")
         for mode in openCases {
             start(mode)
             let began = now

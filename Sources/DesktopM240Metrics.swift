@@ -13,6 +13,15 @@ final class M240Metrics {
     private(set) var grants = 0
     private(set) var manualGrants = 0
     private(set) var starts = 0
+    var learnedBands = 0
+    var speedSamples = 0
+    private(set) var adaptiveReports = 0
+    private(set) var fixedReports = 0
+    private(set) var motionTimes = [0, 0, 0]
+    func motion(delay: Double, adaptive: Bool) {
+        if adaptive { adaptiveReports += 1 } else { fixedReports += 1 }
+        motionTimes[delay < 0.004 ? 0 : delay < 0.012 ? 1 : 2] += 1
+    }
     private(set) var manualStarts = 0
     private(set) var firstReports = 0
     private(set) var suppressed = 0

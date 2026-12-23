@@ -234,18 +234,23 @@ final class M240Callbacks {
         return Double(info.numer) / Double(info.denom) / 1e9
     }()
 
-    func receive(id: UInt32, bytes: UnsafeBufferPointer<UInt8>, ticks: UInt64 = 0) {
-        guard report != nil, id != 17 else { return }
-        guard id == 2, let frame = layout.decode(bytes) else { fail(); return }
-        // Leave IOKit's callback stack before the owner may close the device.
-        guard pending.count < 128 else { fail(); return }
+    func receive(id: UInt32, bytes: UnsafeBufferPointer<UInt8>, ticks: UInt64) {
         let now = ProcessInfo.processInfo.systemUptime
         let time = Double(ticks) * Self.secondsPerTick
         // The input timestamp and the sampler use uptime, excluding sleep.
         // Do not assign an old packet the timestamp of a later async delivery.
         // On a driver without a usable clock, keep the existing callback
         // time for direction only. A zero timestamp disables reconstruction.
-        pending.append((frame, ticks == 0 || time > now + 0.001 || time < now - 60 ? 0 : min(now, time)))
+        let stamp = ticks == 0 || time > now + 0.001 || time < now - 60 ? 0 : min(now, time)
+        receive(id: id, bytes: bytes, stamp: stamp)
+    }
+
+    func receive(id: UInt32, bytes: UnsafeBufferPointer<UInt8>, stamp: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard report != nil, id != 17 else { return }
+        guard id == 2, let frame = layout.decode(bytes) else { fail(); return }
+        // Leave IOKit's callback stack before the owner may close the device.
+        guard pending.count < 128 else { fail(); return }
+        pending.append((frame, stamp))
         if pending.count == 1 {
             DispatchQueue.main.async { [weak self] in self?.drain() }
         }
@@ -320,8 +325,8 @@ final class M240Device {
         !CGEventSource.buttonState(.hidSystemState, button: .center)
     }
 
-    func seize(onReport: @escaping (M240Report) -> Void, onLost: @escaping () -> Void) -> Bool {
-        open(options: IOOptionBits(kIOHIDOptionsTypeSeizeDevice), report: { frame, _ in onReport(frame) }, lost: onLost)
+    func seize(onReport: @escaping (M240Report, TimeInterval) -> Void, onLost: @escaping () -> Void) -> Bool {
+        open(options: IOOptionBits(kIOHIDOptionsTypeSeizeDevice), report: onReport, lost: onLost)
     }
 
     func drain() { callbacks?.drain() }
@@ -354,11 +359,13 @@ final class M240Device {
         } else {
             IOHIDDeviceRegisterInputReportCallback(device, channel.buffer, M240Callbacks.capacity,
                 { context, result, _, type, id, bytes, length in
+                    // Stamp each exclusive report before async drain can batch several.
+                    let arrived = ProcessInfo.processInfo.systemUptime
                     guard let context else { return }
                     let channel = Unmanaged<M240Callbacks>.fromOpaque(context).takeUnretainedValue()
                     guard result == kIOReturnSuccess, type == kIOHIDReportTypeInput,
                           length >= 0, length <= M240Callbacks.capacity else { channel.fail(); return }
-                    channel.receive(id: id, bytes: UnsafeBufferPointer(start: bytes, count: length))
+                    channel.receive(id: id, bytes: UnsafeBufferPointer(start: bytes, count: length), stamp: arrived)
                 }, context)
         }
         let claim = M240Claim.begin(exclusive: options != 0, buttonsUp: { buttonsUp },

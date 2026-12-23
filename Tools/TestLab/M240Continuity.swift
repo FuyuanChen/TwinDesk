@@ -3,7 +3,64 @@
 import AppKit
 
 @main struct M240Continuity {
+    // Exercise wire serialization and the receiver's Quartz event builder.
+    // The injected sink never posts to the WindowServer.
+    static func fineMotion() {
+        let rect = CGRect(x: 0, y: 0, width: 1920, height: 1081)
+        let screen = CaptureScreen(id: 1, frame: rect, bounds: rect)
+        for points in [5, 10, 15, 20, 25] {
+            var history = M240Travel()
+            for (t, d) in [(0.100, 2 + points), (0.108, 2), (0.116, 0)] {
+                history.observe(CGPoint(x: d, y: 541), side: .left, screens: [screen], buttons: 0, time: t)
+            }
+            let shared = [0.104, 0.112].map {
+                M240Packet(.sample, 1, M240Report(dx: -10, dy: 0, buttons: 0, wheel: 0), stamp: $0)
+            }
+            let landing = history.resolve(side: .left, on: screen, at: CGPoint(x: 0, y: 541),
+                                          samples: shared, now: 0.120)
+            precondition(landing.gain == CGFloat(points) / 10)
+            var s = DesktopStream(size: CGSize(width: 1440, height: 901), verticalFraction: landing.fraction,
+                                  now: 0.121, side: .left, entry: landing.entry)
+            #if ADAPTIVE
+            s.followSpeed(M240SpeedProfile())
+            #endif
+            var x = 0, updates = 0
+            let output = DesktopOutput { e in
+                precondition(e.location.y == 450 && e.type == .mouseMoved)
+                x = Int(e.location.x)
+                updates += 1
+            }
+            func transmit(_ frames: [Frame]) {
+                for f in frames {
+                    guard case let .desktop(input) = Frame(f.data) else { fatalError() }
+                    precondition(output.apply(input))
+                }
+            }
+            transmit(s.begin([]))
+            let start = x
+            var steps = [Int]()
+            for i in 1...120 {
+                let last = x
+                transmit(s.handleM240(dx: -1, dy: 0, buttons: 0, wheel: 0, now: 0.121 + Double(i) * 0.008))
+                precondition(x <= last)
+                steps.append(last - x)
+            }
+            let end = x, delivered = updates
+            for i in 1...120 { transmit(s.flush(now: 1.1 + Double(i) * 0.01)) }
+            precondition(end == x && delivered == updates)
+            let steady = steps.suffix(100)
+            #if ADAPTIVE
+            precondition(steady.allSatisfy { $0 == 1 })
+            #else
+            precondition(steady.reduce(0, +) == 10 * points)
+            #endif
+            print("gain", landing.gain, "first 100", steps.prefix(100).reduce(0, +), "steady 100",
+                  steady.reduce(0, +), "steps", steady.min()!, steady.max()!, "total", start - end)
+        }
+    }
+
     static func main() {
+        if CommandLine.arguments.contains("--fine") { return fineMotion() }
         var seed: UInt64 = 0x112_24
         func next(_ n: Int) -> Int {
             seed = seed &* 6364136223846793005 &+ 1442695040888963407
@@ -40,6 +97,9 @@ import AppKit
             let landing = travel.resolve(side: side, on: screen, at: current, samples: samples, now: 0.120)
             precondition(landing.measured && landing.gain == scale && landing.overflow == CGFloat(extra + after) * scale)
             var stream = DesktopStream(size: target, verticalFraction: landing.fraction, now: 1, side: side, entry: landing.entry)
+            #if ADAPTIVE
+            stream.followSpeed(M240SpeedProfile())
+            #endif
             var frames = stream.begin([])
             frames += stream.handleM240(dx: sign * 6, dy: 2, buttons: 0, wheel: 0, now: 1.01)
             frames += stream.handleM240(dx: -sign * (extra + after + 14), dy: -5, buttons: 0, wheel: 0, now: 1.02)

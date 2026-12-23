@@ -105,6 +105,20 @@ struct M240LinkTests {
         precondition(events.map { $0.getIntegerValueField(.mouseEventDeltaY) } == [0, -4, -10])
     }
 
+    // Enter fast, correct slowly. A real loopback receiver must see the
+    // first two full-gain moves and finish at one point per report.
+    static func adaptive() -> [Frame] {
+        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: .left,
+                              entry: .edge(overflow: 40, remainingY: 0, gain: 2))
+        s.followSpeed(M240SpeedProfile())
+        var frames = s.begin([])
+        for i in 1...14 {
+            frames += s.handleM240(dx: -1, dy: 0, buttons: 0, wheel: 0, now: Double(i) * 0.008)
+        }
+        precondition(s.gain == 1 && frames.count == 15)
+        return frames + [.leave]
+    }
+
     static func escape() -> [Frame] {
         var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
         var frames = stream.begin(.shift)
@@ -135,6 +149,8 @@ struct M240LinkTests {
         let b = Session(route: route, role: .receiver, mode: .desktop)
         let sides: [DesktopSide] = [.left, .right]
         var frames = escape() + sides.flatMap(natural) + sides.flatMap(crossing)
+        frames += adaptive()
+        var sawAdaptive = false
         // Final entry ends without a leave, button-up, key-up or modifier release.
         var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
         frames += stream.begin(.shift)
@@ -182,9 +198,15 @@ struct M240LinkTests {
                     } else if naturalLeaves < sides.count {
                         verifyNatural(events, sides[naturalLeaves])
                         naturalLeaves += 1
-                    } else {
+                    } else if leaves < sides.count {
                         verifyCrossing(events, sides[leaves])
                         leaves += 1
+                    } else {
+                        precondition(events.count == 15 && !sawAdaptive)
+                        precondition(events.allSatisfy { $0.type == .mouseMoved && $0.location.y == 450 })
+                        precondition(events.prefix(3).map { $0.location.x } == [1399, 1397, 1395])
+                        precondition(events.suffix(5).allSatisfy { $0.getIntegerValueField(.mouseEventDeltaX) == -1 })
+                        sawAdaptive = true
                     }
                     events.removeAll()
                 default: fail("unexpected frame")
@@ -192,6 +214,7 @@ struct M240LinkTests {
                 if received == frames.count {
                     precondition(escaped && naturalLeaves == 2)
                     precondition(leaves == 2)
+                    precondition(sawAdaptive)
                     precondition(events.map(\.type) == [.mouseMoved, .flagsChanged, .otherMouseDown, .keyDown])
                     precondition(events[2...3].allSatisfy { $0.flags == .maskShift })
                     a.disconnect()
@@ -205,6 +228,7 @@ struct M240LinkTests {
                 precondition(events[4].getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_ANSI_A))
                 precondition(events[5].getIntegerValueField(.mouseEventButtonNumber) == 2)
                 precondition(events[6].flags == [])
+                print("PASS: M240 adaptive fast entry and fine corrections applied by the loopback receiver")
                 print("PASS: M240 Esc cleanup, same-link reentry and bidirectional 2+8 natural first frames")
                 print("PASS: M240 loopback, drag, wheel, right-click, Command-C, both 2+8 returns and disconnect release")
                 exit(0)

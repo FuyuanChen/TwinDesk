@@ -149,6 +149,23 @@ struct M240DeviceTests {
         precondition(frames.count == 5)
         frames.removeLast(2)
         print("PASS: decoded reports drained before cancellation exactly once, including down, wheel and up")
+        var stamps = [TimeInterval]()
+        let timed = M240Callbacks(layout: M240Layout(descriptor)!, timed: { _, stamp in
+            stamps.append(stamp)
+        }, lost: { preconditionFailure("valid reports unexpectedly failed") })
+        let payload: [UInt8] = [2, 0, 1, 0, 0, 0]
+        payload.withUnsafeBufferPointer { bytes in
+            timed.receive(id: 2, bytes: bytes, ticks: 0)
+            timed.receive(id: 2, bytes: bytes, ticks: .max)
+            for stamp in [1.0, 1.008, 1.016, 1.016, 1.024] {
+                timed.receive(id: 2, bytes: bytes, stamp: stamp)
+            }
+        }
+        precondition(stamps.isEmpty)
+        timed.drain()
+        drain()
+        precondition(stamps == [0, 0, 1.0, 1.008, 1.016, 1.016, 1.024])
+        print("PASS: invalid shared ticks stay unknown and exclusive callback stamps survive batched drain")
         let cancelled = channel(), removed = channel()
         send(cancelled, 2, [2, 0, 1, 0, 0, 0])
         cancelled.stop()

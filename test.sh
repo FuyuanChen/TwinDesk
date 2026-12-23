@@ -13,7 +13,7 @@ compile() {
     /usr/bin/codesign --verify --strict "${!#}"
 }
 compile_capture() {
-    compile Sources/{Model,DesktopInput,DesktopOutput,DesktopCapture,DesktopCursorPanel,DesktopHandoff}.swift \
+    compile Sources/{Model,DesktopInput,DesktopM240Motion,DesktopOutput,DesktopCapture,DesktopCursorPanel,DesktopHandoff}.swift \
         Sources/DesktopM240{Worker,Metrics,Controller,Travel}.swift Tests/M240SimulatedDevice.swift Tests/CaptureHandoffTests.swift -o "$d/capture"
 }
 if [[ "${1:-}" == "--window-hit-test" ]]; then
@@ -29,16 +29,18 @@ compile Sources/DesktopM240Device.swift Tests/M240DeviceTests.swift -o "$d/m240-
 compile Sources/DesktopM240{Worker,Metrics,Controller}.swift Tests/M240SimulatedDevice.swift Tests/M240WorkerTests.swift -o "$d/m240-worker"
 "$d/m240-device"
 "$d/m240-worker"
-compile Sources/{Model,DesktopInput,DesktopM240Worker,DesktopM240Metrics,DesktopM240Travel}.swift \
+compile Sources/{Model,DesktopInput,DesktopM240Motion,DesktopM240Worker,DesktopM240Metrics,DesktopM240Travel}.swift \
     Tests/{M240SimulatedDevice,M240TravelTests}.swift -o "$d/m240-travel"
 "$d/m240-travel"
+compile Sources/{Model,DesktopInput,DesktopM240Motion}.swift Tests/M240MotionTests.swift -o "$d/m240-motion"
+"$d/m240-motion"
 compile_capture
 "$d/capture" --m240-only
 compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"
 compile Sources/Model.swift Tests/ModelTests.swift -o "$d/model"
-compile Sources/Model.swift Sources/DesktopInput.swift Tests/DesktopInputTests.swift -o "$d/input"
+compile Sources/Model.swift Sources/{DesktopInput,DesktopM240Motion}.swift Tests/DesktopInputTests.swift -o "$d/input"
 compile Sources/Model.swift Sources/DesktopOutput.swift Tests/DesktopOutputTests.swift -o "$d/output"
-compile Sources/Model.swift Sources/DesktopInput.swift Sources/DesktopOutput.swift Sources/DesktopHandoff.swift Sources/DesktopCapsLock.swift \
+compile Sources/Model.swift Sources/{DesktopInput,DesktopM240Motion}.swift Sources/DesktopOutput.swift Sources/DesktopHandoff.swift Sources/DesktopCapsLock.swift \
     Tests/DesktopHandoffTests.swift -o "$d/handoff"
 "$d/usb"
 "$d/model"
@@ -52,8 +54,8 @@ if [[ "${1:-}" == "--loopback" ]]; then
     compile -D LAB_TESTING "${base[@]}" Tests/DiscoveryTests.swift -o "$d/discovery"
     compile -D LAB_TESTING "${base[@]}" Tests/ReconnectTests.swift -o "$d/reconnect"
     compile -D LAB_TESTING "${base[@]}" Tests/LinkTests.swift -o "$d/link"
-    compile -D LAB_TESTING "${base[@]}" Sources/DesktopInput.swift Tests/DesktopLinkTests.swift -o "$d/desktop"
-    compile -D LAB_TESTING "${base[@]}" Sources/DesktopInput.swift Sources/DesktopOutput.swift Tests/M240LinkTests.swift -o "$d/m240-link"
+    compile -D LAB_TESTING "${base[@]}" Sources/{DesktopInput,DesktopM240Motion}.swift Tests/DesktopLinkTests.swift -o "$d/desktop"
+    compile -D LAB_TESTING "${base[@]}" Sources/{DesktopInput,DesktopM240Motion}.swift Sources/DesktopOutput.swift Tests/M240LinkTests.swift -o "$d/m240-link"
     compile -D LAB_TESTING "${base[@]}" Sources/Desk*.swift Sources/Paint.swift Tests/M240MenuTests.swift -o "$d/m240-menu"
     compile -D LAB_TESTING "${base[@]}" Sources/Desk*.swift Sources/Paint.swift Tests/DeskTests.swift -o "$d/views"
     "$d/discovery"

@@ -71,12 +71,15 @@ final class M240Device {
 
     func drain() {}
 
-    func seize(onReport: @escaping (M240Report) -> Void, onLost: @escaping () -> Void) -> Bool {
+    func seize(onReport deliver: @escaping (M240Report, TimeInterval) -> Void, onLost: @escaping () -> Void) -> Bool {
+        func onReport(_ report: M240Report) { deliver(report, ProcessInfo.processInfo.systemUptime) }
         let mode = M240Hardware.fixture
         M240Hardware.rounds += 1
         if mode == "refuse" { return false }
         if mode == "stuckOpen" { signal(SIGTERM, SIG_IGN); raise(SIGSTOP) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.006) { [weak self] in
+        let speedBurst = mode == "adaptiveBurst" || mode == "linearBurst"
+        let delay = speedBurst ? 0.120 : (mode == "timedBurst" ? 0.040 : 0.006)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard self?.valid == true else { return }
             if let (scenario, sign) = M240Hardware.reentry {
                 guard M240Hardware.rounds == 1 else { return }
@@ -102,6 +105,29 @@ final class M240Device {
                 return
             }
             switch mode {
+            case "adaptiveBurst", "linearBurst":
+                // Drain 14 queued 125 Hz reports in one turn. A final wheel
+                // event forces the last movement out ahead of a known marker.
+                let end = ProcessInfo.processInfo.systemUptime
+                for remaining in (1...14).reversed() {
+                    deliver(M240Report(dx: 16, dy: 0, buttons: 0, wheel: 0),
+                            end - Double(remaining) * 0.008)
+                }
+                deliver(M240Report(dx: 0, dy: 0, buttons: 0, wheel: 1), end)
+            case "timedBurst":
+                // Simulate a delayed drain of three 8 ms intervals with a button
+                // transition and a slightly out-of-order clock reading.
+                let start = ProcessInfo.processInfo.systemUptime - 0.032
+                for (i, offset) in [0, 8, 16, 16, 15, 24].enumerated() {
+                    let frame = M240Report(dx: i + 1, dy: -i, buttons: (2...3).contains(i) ? 1 : 0,
+                                           wheel: i == 3 ? -1 : 0)
+                    deliver(frame, start + Double(offset) / 1000)
+                }
+                for invalid in [0.0, -1, .nan, .infinity, start + 60] {
+                    deliver(M240Report(dx: 7, dy: -6, buttons: 0, wheel: 0), invalid)
+                }
+            case "stale":
+                deliver(M240Report(dx: 1, dy: 0, buttons: 1, wheel: 0), ProcessInfo.processInfo.systemUptime - 0.3)
             case "delayed":
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5.25) { [weak self] in
                     if self?.valid == true { onReport(M240Report(dx: 3, dy: 4, buttons: 0, wheel: 0)) }

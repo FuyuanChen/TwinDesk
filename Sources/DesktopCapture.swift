@@ -58,6 +58,9 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private let lease = DesktopCaptureLease()
     private let m240: M240Controller
     private var exclusive = false
+    private var profile = M240SpeedProfile()
+    private var profileScreen: CaptureScreen?
+    private var adaptive = false
     private var reverseWheel = false
     private var temporaryHide = false
     private let capsLock = DesktopCapsLock()
@@ -122,6 +125,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         guard side != self.side else { return }
         leave()
         self.side = side
+        profileScreen = nil
         watchEdge()
     }
 
@@ -138,7 +142,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     @objc private func mouseModeChanged(_ note: Notification) {
-        if note.object as? M240Controller === m240 { watchEdge() }
+        if note.object as? M240Controller === m240 {
+            profileScreen = nil
+            watchEdge()
+        }
     }
 
     private func watchEdge(returnedAt: TimeInterval? = nil) {
@@ -174,15 +181,26 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         guard exclusive, stream != nil, let handoff, DesktopCaptureSystem.active(handoff) else { return }
         guard !DesktopCaptureSystem.secure else { return interrupted(.secureInput) }
         let wheel = reverseWheel ? -report.wheel : report.wheel
+        let now = ProcessInfo.processInfo.systemUptime
         let frames = stream?.handleM240(dx: report.dx, dy: report.dy, buttons: report.buttons,
-                                         wheel: wheel, now: ProcessInfo.processInfo.systemUptime) ?? []
+                                         wheel: wheel, now: now, sampledAt: m240.motionTime) ?? []
+        if report.dx != 0 || report.dy != 0 {
+            m240.metrics?.motion(delay: now - m240.motionTime, adaptive: adaptive)
+        }
         emit(frames)
         flushPendingMove()
     }
 
     private func flushPendingMove() {
-        guard moveTimer == nil, stream?.movePending == true else { return }
-        let t = Timer(fire: Date(timeIntervalSinceNow: DesktopStream.moveInterval),
+        guard let delay = stream?.pendingDelay(now: ProcessInfo.processInfo.systemUptime) else {
+            if adaptive {
+                moveTimer?.invalidate()
+                moveTimer = nil
+            }
+            return
+        }
+        guard moveTimer == nil else { return }
+        let t = Timer(fire: Date(timeIntervalSinceNow: delay),
                       interval: 0, repeats: false) { [weak self] _ in
             self?.moveTimer = nil
             guard self?.stream?.movePending == true else { return }
@@ -196,6 +214,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         let current = DesktopCaptureSystem.screens()
         guard current != screens else { return }
         screens = current
+        profileScreen = nil
         // Never warp to the former location of a disconnected display.
         leave(reposition: false)
         watchEdge()
@@ -219,6 +238,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             }
             capsLock.tick()
             emit(stream?.flush(now: now) ?? [])
+            if adaptive { flushPendingMove() }
         } else if let window {
             if stream != nil {
                 guard window.isKeyWindow, NSApp.isActive else { return leave() }
@@ -350,6 +370,16 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.125
         // The keyboard tap remains in both modes. Only ordinary mouse
         // capture uses a transparent cursor panel.
+        if exclusive && m240.adaptiveMotion {
+            if profileScreen != screen { profile = M240SpeedProfile() }
+            profileScreen = screen
+            if let sample = resolved?.calibration {
+                profile.observe(speed: sample.speed, gain: sample.gain)
+                m240.metrics?.speedSamples += 1
+            }
+            adaptive = true
+            m240.metrics?.learnedBands = profile.learned
+        }
         startControlTimer()
         beginStream()
         // Count entry only once the local stream has submitted its first
@@ -421,6 +451,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         stream = DesktopStream(size: session.desktopSize, verticalFraction: fraction,
                                now: ProcessInfo.processInfo.systemUptime, side: side,
                                doubleClickInterval: NSEvent.doubleClickInterval, entry: landing)
+        if adaptive { stream?.followSpeed(profile) }
         changed(true)
         let flags = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
         emit(stream?.begin(capsLock.begin(flags)) ?? [])
@@ -460,6 +491,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         handoff = nil
         let releasingMouse = exclusive
         exclusive = false
+        adaptive = false
         let overlay = window
         window = nil
         overlay?.delegate = nil
@@ -528,6 +560,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     func stop() {
         NotificationCenter.default.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: nil)
         running = false
+        profile = M240SpeedProfile()
+        profileScreen = nil
         watcher?.stop()
         watcher = nil
         timer?.invalidate()

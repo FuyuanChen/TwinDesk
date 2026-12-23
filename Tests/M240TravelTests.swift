@@ -112,6 +112,7 @@ struct M240TravelTests {
                                     samples: packets, now: now)
             precondition(!landing.measured && landing.overflow == 0 && landing.remainingY == 0 &&
                          landing.gain == 1 && landing.fraction == 0.25, "unsafe replay at line \(line)")
+            precondition(landing.calibration == nil)
             rig.first(landing, 0, 225)
         }
         reject([])
@@ -164,6 +165,7 @@ struct M240TravelTests {
                                           samples: pre + [rig.sample(0.112, 10)], now: 0.120)
             precondition(landing.measured && landing.gain == 1 && landing.overflow == 8,
                          "invalid gain at line \(line)")
+            precondition(landing.calibration == nil)
             rig.first(landing, 8, 450)
         }
         let history = rig.history([(0.100, 22, 540), (0.108, 2, 540), (0.116, 0, 540)])
@@ -259,6 +261,7 @@ struct M240TravelTests {
                 samples: [rig.sample(0.096, 20), rig.sample(0.104, 20), rig.sample(time, 10),
                           rig.sample(0.112, 10)], now: 0.120)
             precondition(confirmed.estimate == .uncertain && confirmed.gain == 2 && confirmed.overflow == 18)
+            precondition(multi.calibration == nil && confirmed.calibration == nil)
             let turn = solve([rig.sample(0.104, 10), rig.sample(time, -1), rig.sample(0.112, 10)])
             precondition(turn.estimate == .reversed && !turn.measured)
             let uncertain = solve([rig.sample(0.104, 10), rig.sample(time, 10)])
@@ -274,6 +277,83 @@ struct M240TravelTests {
             samples: [rig.sample(0.09201, 5), rig.sample(0.104, 10), rig.sample(0.109, 10)], now: 0.120)
         precondition(fitted.estimate == .calibrated && fitted.gain == 2 && fitted.overflow == 18)
         print("PASS: M240 \(rig.side) 501 phase offsets, start/anchor, merged bursts, direction and next speed")
+    }
+
+    static func learning(_ rig: Rig) {
+        typealias Tick = (Double, CGFloat, CGFloat)
+        // At a slow creep a one-point mismatch invalidates the learning
+        // sample while the existing landing still carries the same gain.
+        for noise: CGFloat in [0, 1] {
+            var ticks = [Tick](), samples = [M240Packet]()
+            for i in 0...6 {
+                let time = 0.100 + Double(i) * 0.008
+                ticks.append((time, CGFloat(6 - i), i == 2 ? 540 + noise : 540))
+                if i > 0 { samples.append(rig.sample(time - 0.004, 1)) }
+            }
+            let landing = rig.history(ticks).resolve(side: rig.side, on: rig.screen,
+                at: rig.point(0, 540), samples: samples, now: 0.150)
+            precondition(landing.estimate == .calibrated && landing.gain == 1 && landing.overflow == 0)
+            if noise > 0 { precondition(landing.calibration == nil) }
+            else { precondition(abs((landing.calibration?.speed ?? 0) - 125) < 1e-8) }
+        }
+        // The same physical velocity on a 125 Hz and a 62.5 Hz device.
+        // The second includes repeated cursor polls without a new report.
+        for cadence in [1, 2] {
+            for vertical in [-8, 0, 8] {
+                let dx = 6 * cadence, dy = vertical * cadence
+                let step = 0.008 * Double(cadence)
+                var ticks = [Tick](), samples = [M240Packet]()
+                for i in 0...3 {
+                    let time = 0.100 + Double(i) * step
+                    let distance = 3 + 1.5 * CGFloat((3 - i) * dx)
+                    let y = 540 - 1.5 * CGFloat((3 - i) * dy)
+                    ticks.append((time, distance, y))
+                    if i == 3 { break }
+                    if cadence == 2 { ticks.append((time + 0.008, distance, y)) }
+                    samples.append(rig.sample(time + step - 0.004, dx, dy))
+                }
+                // A fast final push belongs to the seam only.
+                let end = 0.100 + 4 * step
+                samples.append(rig.sample(end - 0.004, 80))
+                ticks.append((end, 0, 540))
+                let landing = rig.history(ticks).resolve(side: rig.side, on: rig.screen,
+                    at: rig.point(0, 540), samples: samples, now: end + 0.002)
+                guard let calibration = landing.calibration else { preconditionFailure("lost clean approach") }
+                precondition(abs(calibration.speed - hypot(6, Double(vertical)) / 0.008) < 1e-8)
+                precondition(calibration.gain == 1.5 && landing.gain == 1.5 && landing.overflow == 117)
+                rig.first(landing, 117, 450)
+            }
+        }
+
+        // These are valid 1.1.2 landings. None should influence future moves.
+        let ticks: [Tick] = [(0.100, 32, 540), (0.108, 22, 540), (0.116, 12, 540),
+                             (0.124, 2, 540), (0.132, 0, 540)]
+        let samples = [rig.sample(0.104, 8), rig.sample(0.112, 8), rig.sample(0.120, 8)]
+        func reject(_ path: [Tick], _ pre: [M240Packet], crossing: Double = 0.128, line: UInt = #line) {
+            let y = path.last!.2
+            let landing = rig.history(path).resolve(side: rig.side, on: rig.screen, at: rig.point(0, y),
+                samples: pre + [rig.sample(crossing, 8)], now: 0.155)
+            precondition(landing.estimate == .calibrated && landing.gain == 1.25 && landing.overflow == 8,
+                         "changed landing at line \(line)")
+            precondition(landing.calibration == nil, "unsafe learning at line \(line)")
+        }
+        reject(Array(ticks.suffix(3)), [samples[2]]) // One known count, no elapsed interval.
+        reject(ticks.map { ($0.0, $0.1, 0) }, samples)
+        reject(ticks.map { ($0.0, $0.1, rig.screen.frame.height - 1) }, samples)
+        reject(ticks, [rig.sample(0.108, 8), samples[1], samples[2]]) // Ambiguous intermediate poll.
+        reject(ticks, samples, crossing: 0.134) // Observed touch precedes its supposed cause.
+        reject(ticks, samples + [rig.sample(0.126, 0, 1)], crossing: 0.134) // Y-only cannot cross.
+        reject(ticks, [samples[0], rig.sample(0.109, 8), rig.sample(0.123, 8)]) // Bursty timing.
+        reject([(0.100, 32, 540), (0.108, 22, 545), (0.116, 12, 540)] + ticks.suffix(2),
+               [rig.sample(0.104, 8, 4), rig.sample(0.112, 8, -4), samples[2]]) // Vertical reversal.
+        reject([(0.100, 32, 540), (0.108, 22, 545)] + ticks.suffix(3), samples) // Y mismatch.
+        reject([(0.078, 32, 540), (0.086, 22, 540), (0.094, 22, 540),
+                (0.102, 22, 540), (0.110, 22, 540)] + ticks.suffix(3),
+               [rig.sample(0.082, 8), samples[1], samples[2]]) // Long HID pause.
+        reject([(0.100, 32, 540)] + ticks.suffix(2), samples) // Missing cursor polls.
+        reject([(0.100, 1127, 540), (0.108, 752, 540), (0.116, 377, 540)] + ticks.suffix(2),
+               [rig.sample(0.104, 300), rig.sample(0.112, 300), rig.sample(0.120, 300)])
+        print("PASS: M240 \(rig.side) learns clean planar speeds across cadences, rejects unsafe history")
     }
 
     static func fractional(_ rig: Rig) {
@@ -320,6 +400,7 @@ struct M240TravelTests {
                     let result = push.resolve(side: rig.side, on: rig.screen, at: current, samples: samples, now: 0.120)
                     let consumed = dy * inset / 10
                     precondition(result.estimate == .reentry && result.remainingY == dy - consumed)
+                    precondition(result.calibration == nil)
                     precondition(abs(result.fraction - (y + consumed) / h) < 1e-12)
                     rig.first(result, 10 - inset, (y + consumed) / h * target + dy - consumed)
                 }
@@ -338,6 +419,7 @@ struct M240TravelTests {
             rejectsAmbiguity(rig)
             badCalibration(rig)
             timing(rig)
+            learning(rig)
             fractional(rig)
             reentry(rig)
             reentry(Rig(side, source: rig.size, target: rig.screen.frame.size))

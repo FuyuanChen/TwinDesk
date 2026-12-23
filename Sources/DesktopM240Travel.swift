@@ -13,6 +13,8 @@ struct M240Travel {
         let fraction, overflow, remainingY, gain: CGFloat
         typealias Estimate = M240Metrics.Estimate
         let estimate: Estimate
+        // Optional session learning input. Never part of the wire entry.
+        var calibration: (speed: Double, gain: CGFloat)? = nil
         var measured: Bool {
             switch estimate {
             case .calibrated, .unit, .reentry, .uncertain: return true
@@ -54,7 +56,7 @@ struct M240Travel {
     // An aligned, unclipped stretch estimates the local ratio of macOS points
     // to device counts. Ignore turns, quantization noise and incompatible
     // observations. This is a local slope, not a reproduction of acceleration.
-    private func calibration(through anchor: Point, samples: [M240Packet], sign: CGFloat) -> (CGFloat, Landing.Estimate) {
+    private func calibration(through anchor: Point, samples: [M240Packet], sign: CGFloat) -> (CGFloat, Landing.Estimate, Point?) {
         let prior = samples.filter { $0.stamp < anchor.time - Self.phase }
         let nearAnchor = samples.contains { $0.stamp >= anchor.time - Self.phase && $0.stamp <= anchor.time + Self.phase }
         var fallback: Landing.Estimate = nearAnchor ? .uncertain : .unit
@@ -102,10 +104,66 @@ struct M240Travel {
             // If the last poll is ambiguous, the earlier unambiguous
             // movement must independently support the same multiplier.
             if fits && (!nearAnchor || corroborated) {
-                return (gain, nearAnchor ? .uncertain : .calibrated)
+                return (gain, nearAnchor ? .uncertain : .calibrated, nearAnchor ? nil : start)
             }
         }
-        return (1, fallback)
+        return (1, fallback, nil)
+    }
+
+    // Reuse only the fitted, still-unclipped part of a successful approach.
+    // The first HID report has no known start time. Count motion *after* it
+    // over the actual device span, independent of the cursor polling cadence.
+    private func learningSpeed(from start: Point, through anchor: Point, splitAt: Double,
+                               samples: [M240Packet], sign: CGFloat, gain: CGFloat, size: CGSize) -> Double? {
+        let part = samples.filter { $0.stamp > start.time && $0.stamp < anchor.time }
+        guard part.count >= 3, let first = part.first, let last = part.last,
+              first.stamp - start.time <= 0.020, last.stamp - first.stamp >= 0.010,
+              let touch = points.first(where: { $0.time > anchor.time }),
+              splitAt < touch.time - Self.phase, (0.002...0.020).contains(splitAt - last.stamp),
+              touch.time - anchor.time <= 0.020 else { return nil }
+
+        var counts = 0.0
+        var previous = first.stamp
+        for packet in part.dropFirst() {
+            let dt = packet.stamp - previous
+            guard (0.002...0.020).contains(dt) else { return nil }
+            counts += hypot(Double(packet.report.dx), Double(packet.report.dy))
+            previous = packet.stamp
+        }
+        let speed = counts / (last.stamp - first.stamp)
+        guard (40...32_000).contains(speed) else { return nil }
+
+        // Demand independently visible progress and agreement on both axes.
+        // A single missed report, reversal or clipped poll can be tolerable
+        // for one landing but should not teach a persistent gain.
+        var i = 0, moves = 0
+        var x: CGFloat = 0, y: CGFloat = 0
+        var prior = start
+        // At one count per report even a full 50 ms can cover only 5–7
+        // points. A one-point discrepancy would bias that slope materially.
+        let short = start.distance - anchor.distance < 8
+        for q in points where q.time >= start.time && q.time <= anchor.time {
+            guard q.time - prior.time <= 0.020, q.distance <= prior.distance,
+                  q.distance > 0.5, q.distance < size.width - 1.5,
+                  q.y > 0.5, q.y < size.height - 1.5 else { return nil }
+            while i < part.count && part[i].stamp < q.time - Self.phase {
+                let dx = CGFloat(part[i].report.dx) * sign, dy = CGFloat(part[i].report.dy)
+                let seconds = i == 0 ? (last.stamp - first.stamp) / Double(part.count - 1)
+                                     : part[i].stamp - part[i - 1].stamp
+                let ratio = Double(hypot(dx, dy)) / (seconds * speed)
+                guard dx > 0, y * dy >= 0, (0.5...1.75).contains(ratio) else { return nil }
+                x += dx
+                y += dy
+                i += 1
+            }
+            let tolerance: CGFloat = short ? 0.5 : max(1.5, (start.distance - q.distance) * 0.05)
+            guard i == part.count || part[i].stamp > q.time + Self.phase,
+                  hypot(start.distance - q.distance - x * gain, q.y - start.y - y * gain)
+                    <= tolerance else { return nil }
+            if q.distance < prior.distance { moves += 1 }
+            prior = q
+        }
+        return i == part.count && moves >= 2 ? speed : nil
     }
 
     func resolve(side: DesktopSide, on screen: CaptureScreen, at current: CGPoint,
@@ -152,9 +210,9 @@ struct M240Travel {
               index + 1 < points.count, points[index + 1].time - points[index].time <= 0.025,
               now >= touch.time, now - points[index].time <= 0.1 else { return boundary(.noAnchor) }
         let anchor = points[index]
-        let (gain, estimate) = calibration(through: anchor, samples: samples, sign: sign)
+        let (gain, estimate, start) = calibration(through: anchor, samples: samples, sign: sign)
         var distance = anchor.distance, y = anchor.y, extra: CGFloat = 0, remaining: CGFloat = 0
-        var split = false
+        var splitAt: Double?
         // Never replay a report that A may already have displayed. Still
         // reject reversals in the uncertainty band, even on the earlier side.
         for packet in samples where packet.stamp >= anchor.time - Self.phase {
@@ -162,7 +220,7 @@ struct M240Travel {
             let dy = CGFloat(packet.report.dy) * gain
             guard dx >= 0 else { return boundary(.reversed) }
             if packet.stamp <= anchor.time + Self.phase { continue }
-            if split {
+            if splitAt != nil {
                 extra += dx
                 remaining += dy
             } else if dx > 0 && dx - distance >= -1e-9 {
@@ -173,14 +231,18 @@ struct M240Travel {
                 y = min(height, max(0, y + consumed))
                 extra = exact ? 0 : dx - distance
                 remaining = dy - consumed
-                split = true
+                splitAt = packet.stamp
             } else {
                 distance -= dx
                 y = min(height, max(0, y + dy))
             }
         }
-        guard split else { return boundary(estimate == .uncertain ? .uncertainBoundary : .short) }
+        guard let splitAt else { return boundary(estimate == .uncertain ? .uncertainBoundary : .short) }
+        let speed = start.flatMap {
+            learningSpeed(from: $0, through: anchor, splitAt: splitAt, samples: samples,
+                          sign: sign, gain: gain, size: screen.frame.size)
+        }
         return Landing(fraction: y / height, overflow: extra, remainingY: remaining,
-                       gain: gain, estimate: estimate)
+                       gain: gain, estimate: estimate, calibration: speed.map { ($0, gain) })
     }
 }

@@ -10,6 +10,7 @@ final class M240Controller {
     private let defaults: UserDefaults
     private let enableKey = "m240Experimental1"
     private let wheelKey = "m240NaturalScroll"
+    private let motionKey = "m240AdaptiveMotion"
     private var senders = Set<ObjectIdentifier>()
     private var child: Process?
     private var retiring: Process?
@@ -26,6 +27,8 @@ final class M240Controller {
     private var requireExclusive = false
     private var lastButtons: UInt8 = 0
     private(set) var approach = [M240Packet]()
+    // Uptime at the exclusive callback, valid inside the synchronous report handler.
+    private(set) var motionTime: TimeInterval = 0
     private(set) var suppressedTail = 0
     private var clippedPush: (() -> Void)?
     var landingStatus: String?
@@ -65,6 +68,10 @@ final class M240Controller {
             reconcile()
             NotificationCenter.default.post(name: Self.preferenceChanged, object: self)
         }
+    }
+    var adaptiveMotion: Bool {
+        get { (defaults.object(forKey: motionKey) as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: motionKey) }
     }
     var reverseWheel: Bool {
         get {
@@ -194,7 +201,7 @@ final class M240Controller {
         case .pong: break
         case .motion:
             guard packet.serial == serial, let receive else { return }
-            guard now - packet.stamp < 0.25 else { return fail() }
+            guard (0..<0.25).contains(lastResponse - packet.stamp) else { return fail() }
             if !receivedReport {
                 metrics?.receivedFirst(now: lastResponse)
                 status = "正在使用 M240 B 独占模式"
@@ -202,6 +209,9 @@ final class M240Controller {
                 receivedReport = true
             }
             lastButtons = packet.report.buttons
+            // Equal timestamps still represent distinct reports. Preserve their
+            // order and never advance the movement clock to IPC delivery time.
+            motionTime = max(motionTime, packet.stamp)
             receive(packet.report)
         default: fail()
         }
@@ -268,7 +278,9 @@ final class M240Controller {
             // The worker may already have dispatched another HID report
             // before it receives release. Only its displacement belongs to A.
             if packet.op == .motion && command.op == .release {
-                if packet.serial == command.serial && now - packet.stamp < 0.25 { tail(packet.report) }
+                if packet.serial == command.serial && (0..<0.25).contains(lastResponse - packet.stamp) {
+                    tail(packet.report)
+                }
                 continue
             }
             return packet.serial == command.serial ? packet.op : nil
@@ -303,6 +315,7 @@ final class M240Controller {
             metrics?.granted(manual: direction == 0, requested: request.stamp, now: lastResponse)
             expired = false
             receivedReport = false
+            motionTime = 0
             suppressedTail = 0
             lastButtons = 0
             landingStatus = nil

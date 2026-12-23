@@ -290,10 +290,14 @@ final class M240Worker {
         guard activity?.close() == true else { finish(1) }
         activity = nil
         guard approach.accepts(packet.report.dx, at: now) else { finish(1) }
-        guard mouse.seize(onReport: { [weak self] report in
+        guard mouse.seize(onReport: { [weak self] report, arrived in
             guard let self, !self.stopping, let serial = self.serial else { return }
             self.silence.received()
-            if !self.link.send(M240Packet(.motion, serial, report)) { self.lost() }
+            // Only replace invalid readings. A delayed callback must retain its
+            // true age for the controller's existing stale-input cutoff.
+            let delivery = self.now
+            let stamp = arrived > 0 && arrived <= delivery ? arrived : delivery
+            if !self.link.send(M240Packet(.motion, serial, report, stamp: stamp)) { self.lost() }
         }, onLost: { [weak self] in self?.lost() }) else { finish(1) }
         serial = packet.serial
         silence.begin(now)

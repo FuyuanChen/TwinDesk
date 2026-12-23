@@ -142,7 +142,8 @@ struct DesktopStream {
     private static let wheelStep: CGFloat = 12
     private let size: CGSize
     private let side: DesktopSide
-    let gain: CGFloat
+    private(set) var gain: CGFloat
+    private var motion: M240Motion?
     private let doubleClickInterval: TimeInterval
     private var x: CGFloat
     private var y: CGFloat
@@ -161,6 +162,17 @@ struct DesktopStream {
     var movePending: Bool { pending != nil && !closed }
     private var last: Frame?
     private var lastSent: TimeInterval = -.infinity
+
+    // A burst tail is due relative to the last frame sent, not its arrival.
+    func pendingDelay(now: TimeInterval) -> TimeInterval? {
+        guard movePending else { return nil }
+        guard motion != nil else { return Self.moveInterval }
+        return max(0, min(Self.moveInterval, lastSent + Self.moveInterval - now))
+    }
+
+    mutating func followSpeed(_ profile: M240SpeedProfile) {
+        motion = M240Motion(profile)
+    }
     private var scrollX: CGFloat = 0
     private var scrollY: CGFloat = 0
     private(set) var closed = false
@@ -266,10 +278,14 @@ struct DesktopStream {
 
     // One complete report, with X and Y from the same sample. The caller
     // chooses the wheel direction (negating the signed byte can yield +128).
-    mutating func handleM240(dx: Int, dy: Int, buttons: UInt8, wheel: Int, now: TimeInterval) -> [Frame] {
+    mutating func handleM240(dx: Int, dy: Int, buttons: UInt8, wheel: Int, now: TimeInterval,
+                             sampledAt: TimeInterval? = nil) -> [Frame] {
         guard !closed, buttons <= 7, (-2048...2047).contains(dx), (-2048...2047).contains(dy),
               (-128...128).contains(wheel), now.isFinite, now >= (lastM240Time ?? entryTime) else { return [] }
         lastM240Time = now
+        if let scale = motion?.scale(dx: dx, dy: dy, at: sampledAt ?? now, current: gain) {
+            gain = scale
+        }
         var frames = move(dx: CGFloat(dx) * gain, dy: CGFloat(dy) * gain, now: now, reportButtons: buttons)
         var changed = buttons
         for id in self.buttons.keys { changed ^= 1 << id }
