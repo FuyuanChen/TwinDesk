@@ -1,0 +1,45 @@
+name: TwinDesk single-Mac checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Test profile
+        type: choice
+        options: [quick, standard, endurance]
+        default: standard
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-lab-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check runner and reports
+        run: /usr/bin/python3 -B Tools/TestLab/runner_test.py
+      - name: Run offline tests
+        env:
+          PROFILE: ${{ inputs.profile || 'standard' }}
+        run: bash test-lab.sh "$PROFILE" --window off --output build/test-lab/ci
+      - name: Archive reports even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: single-mac-${{ github.run_attempt }}
+          path: |
+            build/test-lab/ci/report.json
+            build/test-lab/ci/report.html
+          if-no-files-found: error
+          retention-days: 14

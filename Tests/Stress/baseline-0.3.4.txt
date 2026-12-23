@@ -1,0 +1,13 @@
+Desktop stress: seed=34042026, 12000 round trips, in-memory Quartz sink
+FAIL: missed_retry first trace 0
+FAIL: drag_return first trace 0
+FAIL: stale_command_click first trace 5
+METRIC desktop_round_trips 12000 traces
+METRIC desktop_internal_seams 60348 checks
+METRIC desktop_motion_samples 384000 samples
+METRIC desktop_shortcuts 12000 chords
+METRIC desktop_held_releases 12000 checks
+METRIC desktop_delayed_fast_entries 12000 traces
+METRIC desktop_drag_return 12000 failures
+METRIC desktop_missed_retry 12000 failures
+METRIC desktop_stale_command_click 5940 failures
