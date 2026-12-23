@@ -1,3 +1,15 @@
+# A 端 IOHID 验证分支
+
+**[下载 PointerLab.zip](https://github.com/FuyuanChen/TwinDesk/raw/refs/heads/test-iohid-pointer-lab/dist/PointerLab.zip)** · [SHA-256](dist/PointerLab.zip.sha256) · [操作说明](Experiments/PointerLab/README.md) · [本机测试结果](Experiments/PointerLab/Docs/Validation.md) · [源码](Experiments/PointerLab/)
+
+本分支用独立的 Pointer Lab 验证外接鼠标隔离。解压后保留整个 `PointerLab` 文件夹，在接蓝牙鼠标的 A 上使用。无需覆盖 TwinDesk，B 无需更新。下方的 `TwinDesk.zip` 仍然是 1.0.9。
+
+在解压后的 `PointerLab` 目录中运行 `./probe.sh inventory` 只读检查设备与输入监控状态。双击 `build/Pointer Lab.app` 只会演示 5 秒合成轨迹。程序使用临时签名，未经公证。请勿给终端授权或关闭系统安全检查。
+
+独占测试会暂时中断选定鼠标对本机的控制。只在有备用触控板、已确认设备和权限时按[真机实验步骤](Experiments/PointerLab/README.md#另行授权的真机实验)单独进行。验证期间 B 为本地模拟窗口。真实双机单光标效果仍待验证。
+
+---
+
 # TwinDesk 1.0.9 · 一套键鼠切换两台或三台 Mac
 
 [本地安装包](dist/TwinDesk.zip) · [1.0.0 验收记录](Docs/Validation-1.0.md) · [单机自动测试](Docs/TestLab.md) · [商业发行预审](Docs/Distribution.md)

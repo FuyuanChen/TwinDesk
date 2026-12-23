@@ -17,3 +17,6 @@ xcuserdata/
 *.key
 *.pem
 *.keychain-db
+
+# Independent experiment package on the IOHID test branch
+!/dist/PointerLab.zip

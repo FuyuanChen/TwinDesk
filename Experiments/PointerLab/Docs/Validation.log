@@ -1,0 +1,96 @@
+Pointer Lab / 26.5.1 25F80 arm64 / 2026-12-23 14:54:07 CST
+swift-driver version: 1.148.6 Apple Swift version 6.3.3 (swiftlang-6.3.3.1.3 clang-2100.1.1.101)
+Compiling arm64 for macOS 13+
+Compiling x86_64 for macOS 13+
+build/Pointer Lab.app: replacing existing signature
+PASS: universal probe, independent ad hoc signature
+=== Pure model, -Onone ===
+PASS: dedicated pointer classification, mixed, internal, virtual, non-relative and unknown inputs rejected
+PASS: late disconnect, callback failure and half-point drift invalidate the result
+PASS: refused opens, focus, interruptions, cancellation, removal, lost observation, timeout, single close and errors
+PASS: edge-clamped and one-way motion cannot certify isolation
+PASS: 125/1000 Hz, both edges, 200-count vertical motion, 1024 split returns with 2+8 accounting
+PASS: counterexample, fixed coordinates can coexist with a moving simulated arrow. VISUAL UNVERIFIED
+=== Pure model, -O ===
+PASS: dedicated pointer classification, mixed, internal, virtual, non-relative and unknown inputs rejected
+PASS: late disconnect, callback failure and half-point drift invalidate the result
+PASS: refused opens, focus, interruptions, cancellation, removal, lost observation, timeout, single close and errors
+PASS: edge-clamped and one-way motion cannot certify isolation
+PASS: 125/1000 Hz, both edges, 200-count vertical motion, 1024 split returns with 2+8 accounting
+PASS: counterexample, fixed coordinates can coexist with a moving simulated arrow. VISUAL UNVERIFIED
+=== Pure model, -sanitize=address ===
+PASS: dedicated pointer classification, mixed, internal, virtual, non-relative and unknown inputs rejected
+PASS: late disconnect, callback failure and half-point drift invalidate the result
+PASS: refused opens, focus, interruptions, cancellation, removal, lost observation, timeout, single close and errors
+PASS: edge-clamped and one-way motion cannot certify isolation
+PASS: 125/1000 Hz, both edges, 200-count vertical motion, 1024 split returns with 2+8 accounting
+PASS: counterexample, fixed coordinates can coexist with a moving simulated arrow. VISUAL UNVERIFIED
+=== Runtime fixtures ===
+PASS: three simulated displays, negative origin, internal seams, partial rows, drag and fresh-edge guard
+PASS: simulated hide/show pairs, ignored duplicate, denial and restore retry; no real cursor API called
+PASS: 400 simulated sessions, 962500 vertical axis updates, 400 cleanups, modeled 125/500/1000/8000 Hz; not a hardware benchmark
+PASS: offscreen arrow movement, clamping, warnings, no mouse handling or focus
+PASS: 6 invalid argument sets refused before any device lookup
+PROBE_GUARD_START
+guard_start=true cancelled=false exit_signal=9
+PASS: stopped test child reaped by parent; physical device recovery unverified
+probe_exit=0
+=== Read-only inventory: ordinary and sandboxed builds ===
+=== Normal ===
+input_monitoring=denied mouse_interfaces=1
+EXCLUDED bus=SPI reason=built-in
+external_candidates=0 opens=0
+probe_exit=0
+=== Sandbox ===
+build/sandbox/Sandbox.app: replacing existing signature
+{
+  "com.apple.security.app-sandbox" => true
+}
+input_monitoring=denied mouse_interfaces=1
+EXCLUDED bus=SPI reason=built-in
+external_candidates=0 opens=0
+probe_exit=0
+inventory_exit=0
+=== Sandbox via LaunchServices ===
+input_monitoring=unknown mouse_interfaces=1
+EXCLUDED bus=SPI reason=built-in
+external_candidates=0 opens=0
+probe_exit=0
+=== SandboxDevices ===
+build/sandbox/SandboxDevices.app: replacing existing signature
+{
+  "com.apple.security.app-sandbox" => true
+  "com.apple.security.device.bluetooth" => true
+  "com.apple.security.device.usb" => true
+}
+input_monitoring=denied mouse_interfaces=1
+EXCLUDED bus=SPI reason=built-in
+external_candidates=0 opens=0
+probe_exit=0
+inventory_exit=0
+=== SandboxDevices via LaunchServices ===
+input_monitoring=unknown mouse_interfaces=1
+EXCLUDED bus=SPI reason=built-in
+external_candidates=0 opens=0
+probe_exit=0
+=== Ordinary app via LaunchServices ===
+input_monitoring=unknown mouse_interfaces=1
+EXCLUDED bus=SPI reason=built-in
+external_candidates=0 opens=0
+probe_exit=0
+PROBE_GUARD_START
+guard_start=true cancelled=false exit_signal=9
+PASS: stopped test child reaped by parent; physical device recovery unverified
+probe_exit=0
+STOP id not present
+probe_exit=77
+PASS: nonexistent device ID rejected in supervised application
+PASS preview_frames=38 nonactivating=true synthetic_motion_only=true hid_opens=0 system_cursor=untouched
+probe_exit=0
+PASS: independent foreground witness samples=187 changed=false launch_to_exit=true
+=== Optional CoreHID capability, no activation, no reports ===
+entitlement=com.apple.developer.hid.virtual.device enabled=false
+device=vendor initializer=nil activated=false reports=0
+SKIP: virtual HID creation unavailable without the entitlement
+virtual_capability_exit=77
+PASS: local suite complete. SKIP: physical seize, visible system arrow, selection color, real release and two-Mac transport.
