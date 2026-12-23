@@ -1,0 +1,583 @@
+{
+  "schema": 1,
+  "tested_commit": "7a83853efd847890449c0392b68b0b949f1396ca",
+  "baseline_report_commit": "ff5441cbbc781a7d309b4071c2797a09da97b860",
+  "version": "1.1.1",
+  "build": 23,
+  "archive_sha256": "8362c458f8ca04001bcde73be53a9b748411c8bb2a2e0c78f52d04e4b6287051",
+  "signature": {
+    "fixed_requirement_match": true,
+    "unchanged_from": "1.1.0",
+    "architectures": [
+      "arm64",
+      "x86_64"
+    ],
+    "bundle_id": "local.twindesk.windowlab"
+  },
+  "environment": {
+    "macOS": "26.6.2 (25G83)",
+    "model": "Mac16,8",
+    "cpu": "M4 Pro",
+    "ram_gib": 24,
+    "input": "LOGI M240 B BLE",
+    "logical_displays_pt": [
+      [
+        1512,
+        982
+      ],
+      [
+        1920,
+        1080
+      ]
+    ],
+    "peer": "left USB NCM",
+    "peer_version_user_reported": "1.0.7"
+  },
+  "scope": "Only local Mac A observations. No inference of peer completion from local filter transitions. Null means unknown or unmeasured.",
+  "distribution_columns": [
+    "n",
+    "min",
+    "median",
+    "p95_nearest_rank",
+    "max"
+  ],
+  "all_local_filter_episodes": {
+    "episodes": 144,
+    "duration_ms": [
+      144,
+      13.0,
+      120.05,
+      865.4,
+      120084.9
+    ],
+    "position_samples": 13322,
+    "max_drift_pt": 0.0,
+    "window_samples": 1931,
+    "single_client_checks": 1931,
+    "episodes_with_front_change": 0,
+    "episodes_with_window_change": 0,
+    "episodes_with_ordinary_panel": 0,
+    "episodes_with_worker_change": 0,
+    "position_or_filter_gaps": 0
+  },
+  "session_observer": {
+    "duration_s": 1205.002,
+    "polls": 2981,
+    "transitions": [
+      {
+        "relative_s": 0.001,
+        "session_count": 0,
+        "endpoint_changes": 0,
+        "workers": 0
+      },
+      {
+        "relative_s": 9.301,
+        "session_count": 1,
+        "endpoint_changes": 0,
+        "workers": 1
+      },
+      {
+        "relative_s": 373.637,
+        "session_count": 0,
+        "endpoint_changes": 0,
+        "workers": 0
+      },
+      {
+        "relative_s": 377.675,
+        "session_count": 1,
+        "endpoint_changes": 1,
+        "workers": 1
+      }
+    ],
+    "same_parent_alive": true
+  },
+  "filter_observer": {
+    "t": 1205.002,
+    "complete_filter_intervals": 144,
+    "distinct_workers": 2,
+    "polls": 81106,
+    "unavailable": 0,
+    "unfinished": false,
+    "worst_poll_ms": 51.6
+  },
+  "observer_offset_s": 0.061,
+  "physical_window": {
+    "scope": "Pre-automation edge observations only. Incomplete independent trial count.",
+    "local_filter": {
+      "episodes": 29,
+      "duration_ms": [
+        29,
+        88.9,
+        371.6,
+        920.8,
+        1004.3
+      ],
+      "position_samples": 812,
+      "max_drift_pt": 0.0,
+      "window_samples": 129,
+      "single_client_checks": 129,
+      "episodes_with_front_change": 0,
+      "episodes_with_window_change": 0,
+      "episodes_with_ordinary_panel": 0,
+      "episodes_with_worker_change": 0,
+      "position_or_filter_gaps": 0
+    },
+    "edge_to_filter_ms": [
+      29,
+      0.0,
+      10.3,
+      11.3,
+      39.9
+    ],
+    "same_poll_count": 10,
+    "after_filter_first_inset_pt": [
+      29,
+      0.0,
+      14.0,
+      63.0,
+      73.0
+    ],
+    "edge_without_filter_observed": 0,
+    "observed_top_window_status": "No main window seen by size-based proxy during these episodes",
+    "columns": [
+      "n",
+      "duration_ms",
+      "position_samples",
+      "window_checks",
+      "edge_to_filter_ms",
+      "first_inset_pt"
+    ],
+    "local_episodes": [
+      [1, 434.0, 28, 5, 39.9, 22.0],
+      [2, 545.4, 36, 6, 0.0, 29.0],
+      [3, 1004.3, 68, 10, 9.1, 63.0],
+      [4, 339.3, 23, 4, 10.3, 8.0],
+      [5, 284.0, 19, 3, 0.0, 0.0],
+      [6, 233.1, 16, 3, 11.3, 48.0],
+      [7, 479.3, 32, 5, 10.4, 10.0],
+      [8, 920.8, 62, 9, 0.0, 4.0],
+      [9, 625.5, 42, 6, 10.4, 0.0],
+      [10, 508.7, 34, 5, 0.0, 3.0],
+      [11, 430.0, 29, 5, 0.0, 4.0],
+      [12, 331.8, 23, 4, 10.5, 4.0],
+      [13, 311.2, 21, 3, 0.0, 3.0],
+      [14, 331.1, 22, 4, 10.4, 6.0],
+      [15, 189.4, 13, 2, 10.3, 23.0],
+      [16, 174.9, 12, 2, 10.4, 17.0],
+      [17, 135.7, 9, 2, 0.0, 0.0],
+      [18, 148.8, 10, 2, 10.4, 41.0],
+      [19, 861.7, 59, 9, 10.2, 7.0],
+      [20, 385.6, 26, 4, 0.0, 10.0],
+      [21, 865.4, 58, 9, 10.4, 59.0],
+      [22, 580.8, 38, 6, 10.4, 14.0],
+      [23, 371.6, 25, 4, 9.8, 5.0],
+      [24, 269.0, 18, 3, 10.3, 49.0],
+      [25, 195.0, 13, 2, 10.4, 16.0],
+      [26, 457.4, 30, 5, 0.0, 26.0],
+      [27, 387.0, 26, 4, 10.4, 40.0],
+      [28, 210.2, 14, 2, 0.0, 73.0],
+      [29, 88.9, 6, 1, 10.4, 51.0]
+    ],
+    "attempts": null,
+    "confirmed_roundtrips": null,
+    "success_rate": null,
+    "failure_count": null,
+    "by_motion_type": null,
+    "ordinary_fallback_count": null,
+    "unintended_exits": null,
+    "measured_overflow_rate": null,
+    "insufficient_data_rate": null,
+    "gain_distribution": null,
+    "ignored_tail_reports": null,
+    "physical_escape": null,
+    "peer_first_frame_latency_ms": null,
+    "visual_checklist_confirmed": null,
+    "feedback": "Positive subjective experience, no error reported. No itemized counts."
+  },
+  "directed_escape": {
+    "scope": "Button and app-directed key actions with matched local filter evidence. A single initial attempt without an observed filter excluded.",
+    "episode_ranges_inclusive": [
+      [
+        30,
+        42
+      ],
+      [
+        46,
+        52
+      ],
+      [
+        85,
+        134
+      ]
+    ],
+    "local_filter": {
+      "episodes": 70,
+      "duration_ms": [
+        70,
+        95.6,
+        117.6,
+        822.3,
+        3073.5
+      ],
+      "position_samples": 1392,
+      "max_drift_pt": 0.0,
+      "window_samples": 221,
+      "single_client_checks": 221,
+      "episodes_with_front_change": 0,
+      "episodes_with_window_change": 0,
+      "episodes_with_ordinary_panel": 0,
+      "episodes_with_worker_change": 0,
+      "position_or_filter_gaps": 0
+    },
+    "key_groups": {
+      "plain": 68,
+      "shift": 1,
+      "command": 1
+    },
+    "observed_session_losses": 0,
+    "short_loop": {
+      "ui_iterations": 50,
+      "local_filter": {
+        "episodes": 50,
+        "duration_ms": [
+          50,
+          99.3,
+          108.25,
+          122.1,
+          133.3
+        ],
+        "position_samples": 375,
+        "max_drift_pt": 0.0,
+        "window_samples": 73,
+        "single_client_checks": 73,
+        "episodes_with_front_change": 0,
+        "episodes_with_window_change": 0,
+        "episodes_with_ordinary_panel": 0,
+        "episodes_with_worker_change": 0,
+        "position_or_filter_gaps": 0
+      },
+      "edge_observer_intervals": 50,
+      "off_to_next_on_ms": [
+        49,
+        386.0,
+        420.0,
+        442.0,
+        3122.0
+      ],
+      "probe": {
+        "observed_on_transitions": 50,
+        "peak_worker_count": 1,
+        "peak_clients": 3,
+        "above_two_intervals": 19,
+        "above_two_filter_on": 0,
+        "above_two_filter_unknown": 0,
+        "next_transition_at_two": 19,
+        "back_to_two_next_poll": 19,
+        "over_two_to_two_observed_ms": [
+          19,
+          8.2,
+          9.7,
+          9.9,
+          9.9
+        ],
+        "polls": 9480,
+        "worst_poll_ms": 33.26
+      }
+    }
+  },
+  "idle": {
+    "episode_numbers": [
+      43,
+      44,
+      45
+    ],
+    "observed_filter_ms": [
+      32596.3,
+      517.0,
+      120084.9
+    ],
+    "early_end_cause": null,
+    "completed_trial": {
+      "episodes": 1,
+      "duration_ms": [
+        1,
+        120084.9,
+        120084.9,
+        120084.9,
+        120084.9
+      ],
+      "position_samples": 8181,
+      "max_drift_pt": 0.0,
+      "window_samples": 1145,
+      "single_client_checks": 1145,
+      "episodes_with_front_change": 0,
+      "episodes_with_window_change": 0,
+      "episodes_with_ordinary_panel": 0,
+      "episodes_with_worker_change": 0,
+      "position_or_filter_gaps": 0
+    },
+    "filter_still_on_at_seconds": [
+      5,
+      10,
+      30,
+      60
+    ],
+    "first_packet_seen": null,
+    "post_motion_180s": null,
+    "reentry_after_protection_observed": true
+  },
+  "mixed_window_excluded": {
+    "episode_range": [
+      53,
+      84
+    ],
+    "reason": "UI automation interruption and concurrent edge activity",
+    "local_intervals": 32,
+    "edge_observer_intervals": 36,
+    "edge_recede_observations": 3,
+    "probe": {
+      "observed_on_transitions": 35,
+      "peak_worker_count": 1,
+      "peak_clients": 3,
+      "above_two_intervals": 13,
+      "above_two_filter_on": 0,
+      "above_two_filter_unknown": 0,
+      "next_transition_at_two": 13,
+      "back_to_two_next_poll": 13,
+      "over_two_to_two_observed_ms": [
+        13,
+        8.2,
+        9.5,
+        10.0,
+        10.0
+      ],
+      "polls": 9500,
+      "worst_poll_ms": 18.73
+    }
+  },
+  "after_automatic_trials": {
+    "local_filter": {
+      "episodes": 10,
+      "duration_ms": [
+        10,
+        41.5,
+        456.1,
+        671.3,
+        671.3
+      ],
+      "position_samples": 287,
+      "max_drift_pt": 0.0,
+      "window_samples": 45,
+      "single_client_checks": 45,
+      "episodes_with_front_change": 0,
+      "episodes_with_window_change": 0,
+      "episodes_with_ordinary_panel": 0,
+      "episodes_with_worker_change": 0,
+      "position_or_filter_gaps": 0
+    },
+    "post_edge_on_count": 10,
+    "post_edge_without_filter": 1,
+    "paired_start_and_end": 10,
+    "edge_to_filter_ms": [
+      10,
+      0.0,
+      9.5,
+      10.4,
+      10.4
+    ],
+    "first_inset_pt": [
+      10,
+      0.0,
+      1.0,
+      8.0,
+      8.0
+    ]
+  },
+  "all_unattended_and_pre_automation": {
+    "scope": "No button actions by the operator in these two windows. Peer completions unknown.",
+    "local_filter": {
+      "episodes": 39,
+      "duration_ms": [
+        39,
+        41.5,
+        385.6,
+        920.8,
+        1004.3
+      ],
+      "position_samples": 1099,
+      "max_drift_pt": 0.0,
+      "window_samples": 174,
+      "single_client_checks": 174,
+      "episodes_with_front_change": 0,
+      "episodes_with_window_change": 0,
+      "episodes_with_ordinary_panel": 0,
+      "episodes_with_worker_change": 0,
+      "position_or_filter_gaps": 0
+    },
+    "edge_to_filter_ms": [
+      39,
+      0.0,
+      10.2,
+      11.3,
+      39.9
+    ]
+  },
+  "other_recovery": {
+    "explicit_disconnect_and_resume": true,
+    "directed_emergency_key_disconnect_observed": false,
+    "system_emergency_hotkey": null,
+    "forced_worker_exit": null,
+    "bluetooth_reconnect": null,
+    "physical_usb_reconnect": null
+  },
+  "performance": {
+    "startup_included": {
+      "cpu_pct": [
+        601,
+        0.0,
+        1.3,
+        9.6,
+        24.2
+      ],
+      "rss_mib": [
+        601,
+        0.03,
+        115.69,
+        126.25,
+        127.39
+      ]
+    },
+    "first_600s": {
+      "cpu_pct": [
+        299,
+        0.0,
+        1.5,
+        14.3,
+        24.2
+      ],
+      "rss_mib": [
+        299,
+        0.03,
+        117.19,
+        127.06,
+        127.39
+      ]
+    },
+    "natural_filter_on": {
+      "cpu_pct": [
+        4,
+        4.2,
+        7.7,
+        9.6,
+        9.6
+      ],
+      "rss_mib": [
+        4,
+        118.7,
+        119.915,
+        120.8,
+        120.8
+      ]
+    },
+    "idle_120s": {
+      "cpu_pct": [
+        59,
+        1.0,
+        1.8,
+        2.7,
+        3.0
+      ],
+      "rss_mib": [
+        59,
+        117.12,
+        117.19,
+        117.52,
+        117.67
+      ]
+    },
+    "parallel_role_monitor": {
+      "duration_s": 1200.002,
+      "app": {
+        "cpu_pct": [
+          599,
+          0.0,
+          1.3,
+          6.0,
+          19.0
+        ],
+        "rss_mib": [
+          599,
+          89.41,
+          101.11,
+          107.38,
+          113.48
+        ]
+      },
+      "workers": {
+        "cpu_pct": [
+          597,
+          0.0,
+          0.1,
+          1.2,
+          5.4
+        ],
+        "rss_mib": [
+          597,
+          11.03,
+          11.97,
+          12.05,
+          12.86
+        ]
+      },
+      "worker_count_histogram": {
+        "1": 597,
+        "0": 2
+      },
+      "children_changed": 2,
+      "app_exit_seen": false,
+      "unavailable": 0
+    }
+  },
+  "offline_formula_examples": {
+    "ideal": {
+      "measured": true,
+      "gain": 1.0,
+      "inset": 8.0
+    },
+    "return_inset": 8.0,
+    "phase": [
+      {
+        "measured": true,
+        "gain": 0.5,
+        "inset": 3.0
+      },
+      {
+        "measured": true,
+        "gain": 1.0,
+        "inset": 18.0
+      }
+    ],
+    "exact_touch": {
+      "measured": false,
+      "gain": 1,
+      "inset": 0
+    },
+    "synthetic_exact_grid": 2288,
+    "synthetic_missed_splits": 80,
+    "push_armed": false,
+    "final_inset": 0,
+    "reentry_y": 510.0,
+    "expected_y": 500.0
+  },
+  "upstream_only": {
+    "sources_sha256": "92193d7e5891ccb8b51e40a8c9e564f2664b81a343e5874e63feaf8e79f45da7",
+    "no_force": true,
+    "summary": {
+      "PASS": 8,
+      "FAIL": 0,
+      "TIMEOUT": 0,
+      "SKIP": 6,
+      "UNVERIFIED": 6
+    }
+  }
+}
