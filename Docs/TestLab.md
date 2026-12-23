@@ -78,3 +78,16 @@ METRIC completed_rounds 12000 traces
 ```
 
 成功退出 0，整组不适用时输出 `SKIP: 缘由` 并退出 77，失败输出 `FAIL: 简短原因` 并退出 1。指标按名称、数值和单位分列。输出只能包含固定测试标签、合成数据的编号或统计值。禁止输出配对码、密钥、设备标识、用户路径、键入内容或剪贴板。报告不收录原始进程日志。
+
+## 生成 1.0 离线验收包
+
+当前对照工具针对 0.3.4 与 1.0.0。保留原始快照后，按下表保存输出。在项目根目录运行，表中的文件名相对于 `build/acceptance/results/`。两次耐久测试可以并行。旧版对照预期压力与过期消息两组失败，先核查错误对应的明细。
+
+| 结果名 | 用途 |
+| --- | --- |
+| `compare-034/`、`standard-100/` | 标准组，前者加 `--source build/acceptance/baseline` |
+| `endurance-034/`、`endurance-100/` | 两端各运行 `endurance --minutes 480`，前者指定基线快照。锁屏时旧版加 `--window off`。 |
+| `coverage/` | 运行 `bash Tools/check-coverage.sh build/acceptance/results/coverage --controls` |
+| `zip.log`、`sanitize.log`、`sandbox.log` | 分别重定向保存 `Tools/check-release.sh`、`Tools/check-runtime.sh` 和 `Tools/check-sandbox.sh` 的成功输出 |
+
+所有报告使用同一随机种子。运行 `/usr/bin/python3 -B Tools/TestLab/acceptance.py` 会核对源码摘要、版本、故障组、安装包签名和耐久时长，再生成 `build/acceptance/TwinDesk-1.0.0/index.html` 及 `TwinDesk-1.0.0-Review.zip`。添加 `--preview` 可在耐久报告尚未完成时预览标准组数据，不会生成交付压缩包。只分发应用时使用 `dist/TwinDesk.zip`。

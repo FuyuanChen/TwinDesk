@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TwinDesk 1.0.0 · 本地验收</title>
+<style>
+:root{--bg:#10141b;--panel:#191f29;--ink:#f2f5fa;--soft:#b8c6db;--mint:#7df1d1;--line:#323e50;--amber:#ffd19e}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.72 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:1160px;padding:0 38px 48px;margin:auto}a{color:var(--mint);text-underline-offset:4px}
+header,footer,.line{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+header{padding:22px 0;border-bottom:1px solid var(--line)}header strong{font-size:21px;letter-spacing:-.6px}
+mark{color:var(--mint);background:none}strong i{display:inline-block;background:var(--mint);width:12px;height:18px;border-radius:3px;box-shadow:14px 0 #b0bfff;margin-right:24px;vertical-align:-1px}
+small,footer,.note,p{color:var(--soft)}small,.note,footer{font-size:13px}
+nav a{margin-left:15px;text-decoration:none;color:var(--soft)}nav a:hover{color:var(--mint)}
+.hero{display:grid;grid-template-columns:0.87fr 1.3fr;gap:32px;align-items:center;padding:44px 0 24px}
+h1,h2,h3,p{margin:0}h1{font-weight:710;font-size:clamp(32px,4.3vw,51px);line-height:1.15;letter-spacing:-1.5px;margin:14px 0 20px}
+h2{font-size:25px;letter-spacing:-.6px}h3{font-size:17px;margin:8px 0 6px}
+sup,.mono,code,.tag{font-family:ui-monospace,monospace;font-size:12px;letter-spacing:.4px}.mono{color:var(--soft);overflow-wrap:anywhere}.tag{color:var(--mint);font-weight:600}
+.cta{display:inline-flex;background:var(--mint);color:#102128;text-decoration:none;font-weight:650;border-radius:10px;padding:12px 17px;margin:22px 0 9px}
+.preview{min-width:0}img{width:100%;display:block;border:1px solid var(--line);border-radius:13px}
+.tabs{margin-top:10px;display:flex;justify-content:center;gap:4px;flex-wrap:wrap}
+button,select{color:var(--soft);border:1px solid var(--line);border-radius:7px;background:var(--panel);font-size:13px;padding:8px 12px;cursor:pointer}
+button[aria-pressed=true],button:hover,select:focus{background:#193833;color:var(--mint);border-color:var(--mint)}
+.facts{display:grid;grid-template-columns:repeat(4,1fr);background:var(--panel);border-radius:14px;padding:20px 0;margin:12px 0 16px}
+.facts div{border-left:1px solid var(--line);padding:0 20px}.facts div:first-child{border:0}.facts b{display:block;font-size:28px;line-height:1.5;font-variant-numeric:tabular-nums}
+.notice{padding:12px 17px;background:#302720;color:var(--amber);border-radius:8px;font-size:14px}
+section{padding:34px 0;border-bottom:1px solid var(--line)}section p,.note{margin-top:10px}
+.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:16px}
+.cols div{background:var(--panel);padding:19px 20px;border-radius:12px}
+.cols p{font-size:14px}.cols b{color:var(--mint)}
+.scroll{overflow-x:auto;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums;text-align:left}
+td,th{border-bottom:1px solid var(--line);padding:11px 12px}td:not(:first-child),th:not(:first-child){text-align:right;white-space:nowrap}th{color:var(--soft);background:var(--panel);font-weight:500}
+.ok{color:var(--mint)}.bad{color:var(--amber)}.links{display:flex;gap:16px;flex-wrap:wrap;margin:10px 0}
+details{margin:12px 0}summary{cursor:pointer;color:var(--soft)}
+.row{display:grid;align-items:center;grid-template-columns:1fr 104px;gap:16px;border-top:1px solid var(--line);padding:14px 0}.row small{display:block;margin-top:4px}
+#manual{margin-top:17px}footer{padding-top:21px}
+@media(max-width:880px){.hero,.cols{grid-template-columns:1fr}.facts{grid-template-columns:repeat(2,1fr);gap:15px 0}.facts div:nth-child(3){border:none}main{padding:0 18px 28px}.facts div{padding:0 11px}.facts b{font-size:22px}.hero{padding-top:26px}nav a{margin:0 14px 0 0}}
+@media print{body{background:#fff;--panel:#f2f5fa;--ink:#152231;--soft:#29394b;--mint:#006555;--line:#bac3cb}nav,.tabs,.cta{display:none}section,.row{break-inside:avoid}}
+</style>
+<main>
+<header><strong><i></i>TwinDesk <mark>1.0.0</mark></strong>
+<nav><a href="#start">安装</a><a href="#checks">回归对照</a><a href="#soak">耐久</a><a href="#manual">真机验收</a></nav>
+<small>[[date]]　·　[[mode]]</small></header>
+<div class="hero">
+<div>
+<div class="tag">macOS 13+　/　BUILD [[build]]</div>
+<h1>一套键鼠<br>左右切换三台 Mac</h1>
+<p>主控端居中，左右两台各用一根数据线直连。已用一台 Mac 模拟三个应用端，真实双线环境仍待确认。</p>
+<a class="cta" href="TwinDesk.zip" download>获取本地安装包　↓</a>
+<div class="note">Apple 芯片与 Intel 通用 · 固定自签名 · 未公证</div>
+</div>
+<div class="preview"><img src="triple.png" alt="TwinDesk 三端布局离屏示例" id="preview" width="900" height="570" style="height:auto">
+<div class="tabs" aria-label="离屏界面示例">
+<button data-file="home">主界面</button><button data-file="placement">摆放</button><button data-file="remember">确认</button><button data-file="triple" aria-pressed="true">三端</button><button data-file="devices">设备管理</button></div></div>
+</div>
+<div class="facts"><div><b>[[passed]] 组</b><small>自动检查通过</small></div><div><b>[[motions]]</b><small>模拟位移采样</small></div><div><b>[[switches]] 次</b><small>左右交替发送</small></div><div><b>[[cover]]%</b><small>测试构建行覆盖率</small></div></div>
+<div class="notice">验收范围　·　[[skipped]] 项跳过，[[pending]] 项需要真机。已完成本地打包，暂不具备付费上架条件。</div>
+<section id="start">
+<h2>从两台开始</h2>
+<div class="cols">
+<div><b>01　安装两端</b><p>退出旧应用，解压后覆盖「应用程序」里的 TwinDesk Lab.app。用 USB-C 数据线直连，需识别出 Apple USB NCM 接口。已有双向配对时先等自动重连。</p></div>
+<div><b>02　先 B 后 A</b><p>B 生成配对码并授权辅助功能，A 输入 6 位数字。在两端分别选择记住对方。日常使用可在 A 开启「后台与快捷键」。菜单栏可选登录启动。</p></div>
+<div><b>03　再添加一台</b><p>第二根线将第三台 Mac 直连 A。新接收机选 B 端，A 点「添加另一台 Mac」。核对左右顺序。按 Esc 返回 A，点菜单栏 ◼ 可以断开。</p></div>
+</div>
+<details><summary>核对签名和文件摘要</summary><p>新旧版本的应用标识和两个架构的签名要求相同。系统是否保留辅助功能授权需要实机确认。</p><div class="mono">SHA-256　[[hash]]</div><a href="SHA256.txt">校验文件</a></details>
+</section>
+<section id="checks"><div class="line"><h2>0.3.4 回归对照</h2><small>相同种子 [[seed]]　·　各 [[rounds]] 组模拟轨迹</small></div>
+<p>对照测试专门覆盖容易出错的轨迹。这里统计触发次数，无法据此估算日常故障率。最后一行是独立双进程故障测试。</p>
+<div class="scroll"><table><thead><tr><th>定向用例</th><th>0.3.4</th><th>1.0.0</th></tr></thead><tbody>[[rows]]</tbody></table></div>
+<div class="links"><a href="reports/compare-034.html">0.3.4 标准报告 ↗</a><a href="reports/standard-100.html">1.0.0 标准报告 ↗</a><a href="reports/checks.txt">签名、沙盒与运行时检查 ↗</a><a href="reports/coverage.txt">逐文件覆盖率 ↗</a></div>
+<p class="note">测试构建的输入逻辑覆盖 [[input]]%，输出构造 [[output]]%，系统接管文件 [[captured]]%。启动入口及部分生产权限代码未编入检查。两种 Sanitizer 分开运行，使用内存接收端。沙盒验证只覆盖网络测试程序。</p></section>
+<section id="soak"><h2>持续连接与故障恢复</h2>
+<p>两个版本各运行一对独立进程。每轮经本机加密连接传递移动、按住按键及鼠标、返回，再验证全部释放。耗时包含进程通信和事件核对，不含真实 USB 或屏幕响应。</p>
+[[soak]]
+<p class="note">1.0.0 另测双链路重连和独立断开，已检查 [[sessions]] 个端点的释放。旧版的故障组与持续连接组分别计分。</p>
+<p class="note">本次 1.0.0 跳过项　[[skipped_items]]。锁屏会阻止前台窗口命中，需解锁后重测。</p></section>
+<section><div class="line"><h2>真机验收清单</h2><span id="counter" class="tag" aria-live="polite"></span></div>
+<p>除 6 项真机检查，另列 1 项商店沙盒验证。选择仅在本页生效，可将记录下载到本地。请使用空白文稿和测试设备。</p>
+<div id="manual"></div><button id="save">导出本次验收记录</button>
+</section>
+<section><h2>收费发布前还缺什么</h2>
+<p>核心风险是 <a href="https://developer.apple.com/cn/app-store/review/guidelines/#hardware-compatibility">Mac App Store 沙盒要求</a>与跨应用输入控制的兼容性。<a href="https://developer.apple.com/forums/thread/794253">Apple 技术支持说明</a>指出，沙盒内的辅助功能 API 受到限制。需在沙盒构建和实机上验证核心路径。</p>
+<p>还需确认发行主体、加入开发者计划，完成正式签名、收费协议、银行税务、价格与地区、隐私政策和实机审核材料。当前没有提交商店，安装包未加入支付功能。</p></section>
+<footer><span class="mono">macOS [[os]]　·　[[cpu]]　·　Swift 源码 [[source]]</span><a href="#">返回顶部 ↑</a></footer>
+</main>
+<script>
+const tabs=Array.from(document.querySelectorAll("[data-file]"))
+tabs.forEach(button=>button.addEventListener("click",()=>{
+  const image=document.getElementById("preview")
+  image.src=button.dataset.file+".png"
+  image.alt="TwinDesk "+button.textContent+" 离屏示例"
+  tabs.forEach(tab=>tab.setAttribute("aria-pressed",String(tab===button)))
+}))
+const items=[
+ ["授权与升级","旧版退出后覆盖安装。检查两端辅助功能、已记住的设备和登录启动开关。"],
+ ["拒绝与允许","先拒绝一次，确认 A 无法操作。再同意配对，在两台空白文稿间切换，检查键盘只跟随指针。"],
+ ["后台与快捷键","A 切换其他应用并进入 F3 调度中心。往返后验证 ⌘A、⌘Tab、拖选和长按，观察 A 有无误触。"],
+ ["外接屏与折返","通过 A 的本机屏幕接缝，调整摆放并插拔外屏。两侧快速折返，确认不闪退、不变暗。"],
+ ["两条实体连接","左右各一台，交换位置、重启后互换接口。按住键鼠时拔掉一条线，检查按键释放及另一台可用性。"],
+ ["停止与重连","试用紧急断开、睡眠唤醒和重插。手动暂停不能自行恢复。忘记所有相关配对后重插必须重新验证。"],
+ ["商店沙盒实机","在专用测试设备上确认沙盒版能跨应用接收和发送键鼠。独立网络验证不足以通过此项。"]
+]
+const manual=document.getElementById("manual")
+for(const [title,description] of items){
+ const label=document.createElement("label")
+ label.className="row"
+ const span=document.createElement("span")
+ span.append(title)
+ const info=document.createElement("small")
+ info.textContent=description
+ span.append(info)
+ const state=document.createElement("select")
+ state.setAttribute("aria-label",title)
+ for(const text of ["待验证","通过","有问题"])state.add(new Option(text,text))
+ label.append(span,state)
+ manual.append(label)
+}
+const controls=Array.from(manual.querySelectorAll("select"))
+function update(){
+ controls.forEach(s=>s.className=s.selectedIndex===1?"ok":s.selectedIndex===2?"bad":"")
+ const passed=controls.filter(s=>s.selectedIndex===1).length
+ const failed=controls.filter(s=>s.selectedIndex===2).length
+ document.getElementById("counter").textContent=passed+" 项通过　"+failed+" 项有问题　"+(items.length-passed-failed)+" 项待验证"
+}
+manual.onchange=update
+update()
+document.getElementById("save").onclick=()=>{
+ const text=["TwinDesk 1.0.0 · [[hash]]",new Date().toISOString(),...controls.map((s,i)=>items[i][0]+"　"+s.value)].join("\n")
+ const url=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}))
+ const anchor=document.createElement("a")
+ anchor.href=url
+ anchor.download="TwinDesk-Review.txt"
+ anchor.click()
+ setTimeout(()=>URL.revokeObjectURL(url),2000)
+}
+</script>
+</html>
