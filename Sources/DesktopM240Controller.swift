@@ -30,7 +30,7 @@ final class M240Controller {
     // Uptime at the exclusive callback, valid inside the synchronous report handler.
     private(set) var motionTime: TimeInterval = 0
     private(set) var suppressedTail = 0
-    private var clippedPush: (() -> Void)?
+    private var clippedPush: (ready: (Double) -> Void, pushed: () -> Void)?
     var landingStatus: String?
     var metrics: M240Metrics?
     private(set) var expired = false
@@ -164,10 +164,10 @@ final class M240Controller {
         guard socket.send(M240Packet(.start)) else { return fail() }
     }
 
-    func onClippedPush(_ callback: @escaping () -> Void) {
+    func onClippedPush(ready: @escaping (Double) -> Void, _ callback: @escaping () -> Void) {
         // Never arm a failed release. The synchronous release has just
         // completed on this queue and the ready reply is still pending.
-        if rearming { clippedPush = callback }
+        if rearming { clippedPush = (ready, callback) }
     }
 
     private func handle(_ packet: M240Packet) {
@@ -179,11 +179,14 @@ final class M240Controller {
             rearming = false
             ready = true
             status = "M240 B 已就绪 · 等待跨屏"
+            clippedPush?.ready(packet.stamp)
         case .push:
             guard packet.serial == serial else { return }
-            let pending = clippedPush
+            let pending = clippedPush?.pushed
             clippedPush = nil
-            if !active && isReady && (0..<0.1).contains(now - packet.stamp) { pending?() }
+            if !active && isReady && lastResponse >= packet.stamp && lastResponse < packet.stamp + 0.1 {
+                pending?()
+            }
         case .quiet:
             if active && packet.serial == serial { status = "独占中 · 正在等待首次移动，可按 Esc 返回" }
         case .expired:

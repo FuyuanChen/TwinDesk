@@ -503,8 +503,105 @@ struct M240TravelTests {
         print("PASS: M240 \(rig.side) ordered corner turns and anchored seam reentry \(a) to \(b)")
     }
 
+    // T114-01/02. Round-trip the worker's private sample metadata as well
+    // as checking the first frame that the receiver would actually see.
+    static func reentryHistory(_ side: DesktopSide) {
+        let rig = Rig(side, source: CGSize(width: 1920, height: 900),
+                      target: CGSize(width: 1440, height: 1080))
+        for d in [-1, 1] {
+            let a: CGFloat = d < 0 ? 0 : 899
+            let b: CGFloat = d < 0 ? 0 : 1079
+            let start = a - CGFloat(d * 90)
+            func check(_ travel: Int, prefix: Int = 0, interrupted: Bool = false,
+                       epoch: Double = 1, age: Double = 0.032, listenerDelay: Double = 0,
+                       recheck: (travel: Int, delay: Double)? = nil,
+                       expected: Int, line: UInt = #line) {
+                let now = epoch + age
+                var history = M240Travel(returnedAt: epoch, returnFraction: start / 899)
+                history.listenerReady(at: epoch + listenerDelay) {
+                    precondition(listenerDelay > 0)
+                    guard let recheck else { return nil }
+                    return ((start + CGFloat(d * recheck.travel)) / 899, epoch + recheck.delay)
+                }
+                var buffer = M240SampleHistory()
+                if prefix != 0 {
+                    buffer.append(rig.sample(now - 0.016, 0, d * prefix).report, stamp: now - 0.016)
+                }
+                if interrupted { buffer.interrupt() }
+                buffer.append(rig.sample(now - 0.008, 10, d * travel).report, stamp: now - 0.008)
+                let packets = buffer.packets(serial: 17, now: now).map { M240Packet($0.bytes)! }
+                precondition(!packets.isEmpty && packets.allSatisfy { $0.historyGap == interrupted })
+                let result = history.resolve(side: side, on: rig.screen, at: rig.point(0, a),
+                                             samples: packets, now: now)
+                precondition(result.estimate == .reentry && result.overflow == 10 && result.gain == 1)
+                var stream = DesktopStream(size: rig.size, verticalFraction: result.fraction, now: now,
+                                           side: side, entry: result.entry(forHeight: rig.size.height))
+                precondition(stream.begin([]) == [rig.frame(10, b - CGFloat(d * expected))],
+                             "reentry frame mismatch at line \(line)")
+            }
+            check(90, expected: 18) // Exact A edge, still inside B.
+            check(91, expected: 17)
+            check(91, prefix: 30, expected: 0)
+            check(91, prefix: 30, interrupted: true, expected: 0)
+            check(90, prefix: 30, interrupted: true, expected: 0)
+            check(91, listenerDelay: 0.004, expected: 0) // Movement before the listener opened is unknowable.
+            check(91, listenerDelay: -0.004, expected: 17)
+            check(91, listenerDelay: 0.004, recheck: (0, 0.006), expected: 17)
+            check(91, listenerDelay: 0.004, recheck: (30, 0.006), expected: 0)
+            check(91, listenerDelay: 0.004, recheck: (0, 0.024), expected: 0)
+            check(91, listenerDelay: 0.004, recheck: (0, 0.0239), expected: 0)
+            for epoch in [100_000.0, 300_000.0] {
+                check(91, epoch: epoch, age: 0.099999, expected: 17)
+                check(91, epoch: epoch, age: 0.100000, expected: 17)
+                check(91, epoch: epoch, age: 0.100001, expected: 0)
+            }
+        }
+        print("PASS: \(side) exact and overshot edges, interrupted history and 100 ms at two uptimes")
+    }
+
+    static func sampleContinuity() {
+        for epoch in [100_000.0, 300_000.0] {
+            var gate = M240Approach()
+            gate.observe(dx: -1, now: epoch)
+            precondition(gate.accepts(-1, at: epoch + 0.100))
+            precondition(!gate.accepts(-1, at: epoch + 0.100001))
+            precondition(!gate.accepts(-1, at: epoch - 0.000001))
+        }
+        let move = M240Report(dx: 10, dy: -91, buttons: 0, wheel: 0)
+        var history = M240SampleHistory()
+        history.append(move, stamp: 1)
+        history.append(move, stamp: 1.010)
+        let complete = history.packets(serial: 1, now: 1.100)
+        precondition(complete.count == 2 && !complete.contains { $0.historyGap })
+        let aged = history.packets(serial: 1, now: 1.101)
+        precondition(aged.count == 1 && aged[0].historyGap)
+        history.append(move, stamp: 1.105)
+        let trimmed = history.packets(serial: 1, now: 1.106)
+        precondition(trimmed.count == 2 && trimmed.allSatisfy { $0.historyGap })
+        history = M240SampleHistory()
+        for i in 0..<33 { history.append(move, stamp: 2 + Double(i) / 1000) }
+        let full = history.packets(serial: 2, now: 2.040)
+        precondition(full.count == 32 && full.allSatisfy { $0.historyGap })
+        history = M240SampleHistory()
+        history.append(move, stamp: 3)
+        history.append(move, stamp: 0)
+        history.append(move, stamp: 3.010)
+        let unstamped = history.packets(serial: 3, now: 3.020)
+        precondition(unstamped.count == 1 && unstamped[0].historyGap)
+        var invalid = unstamped[0].bytes
+        precondition(invalid.count == 20 && M240Packet(invalid)?.historyGap == true)
+        invalid[3] = 2
+        precondition(M240Packet(invalid) == nil)
+        invalid[3] = 1
+        invalid[0] = M240Packet.Op.motion.rawValue
+        precondition(M240Packet(invalid) == nil)
+        print("PASS: shared history reset, expiry, eviction and sample-only gap flag")
+    }
+
     static func main() {
+        sampleContinuity()
         for side: DesktopSide in [.left, .right] {
+            reentryHistory(side)
             let rig = Rig(side)
             split(rig)
             rejectsAmbiguity(rig)

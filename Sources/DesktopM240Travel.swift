@@ -54,11 +54,23 @@ struct M240Travel {
 
     private let returnedAt: Double?
     private let returnDistance: CGFloat
-    private let returnFraction: CGFloat?
+    private var returnFraction: CGFloat?
+    private var recheckedAt: Double?
     init(returnedAt: Double? = nil, returnDistance: CGFloat = 0, returnFraction: CGFloat? = nil) {
         self.returnedAt = returnedAt
         self.returnDistance = returnDistance
         self.returnFraction = returnFraction
+    }
+
+    // Release is acknowledged before the shared listener is rebuilt. If
+    // readiness trails the return, re-read the seam once, without waiting.
+    // Never replay motion already included in this newer observation.
+    mutating func listenerReady(at opened: Double, sample: () -> (fraction: CGFloat, time: Double)?) {
+        guard let returnedAt, opened > returnedAt else { return }
+        returnFraction = nil
+        guard opened <= returnedAt + 0.10, let point = sample(), point.time >= opened else { return }
+        returnFraction = point.fraction
+        recheckedAt = point.time
     }
 
     private var display: CGDirectDisplayID?
@@ -216,7 +228,7 @@ struct M240Travel {
         let height = max(1, screen.frame.height - 1)
         if let returnedAt {
             guard returnDistance >= 0, returnDistance <= 0.5,
-                  samples.allSatisfy({ $0.stamp > returnedAt && now - $0.stamp <= 0.10 }) else {
+                  samples.allSatisfy({ $0.stamp > returnedAt && now <= $0.stamp + 0.10 }) else {
                 return boundary(.invalid)
             }
             guard samples.allSatisfy({ CGFloat($0.report.dx) * sign >= 0 }),
@@ -235,11 +247,14 @@ struct M240Travel {
             var steps = samples[first...].map { CGFloat($0.report.dy) }
             steps[0] -= consumed
             var vertical = VerticalPath(fraction: seam, steps: steps)
-            // After an overshoot and reversal the final A point cannot tell
-            // us where the seam was. Use a recent return only if the shared
-            // history can still cover it and predicts the observed endpoint.
+            // An exact hit and an overshoot both lose the starting Y on A.
+            // Endpoint agreement alone cannot rule out a discarded prefix.
+            // Compare deadlines directly: subtracting large uptimes can put
+            // a sample exactly at 100 ms on either side of the limit.
             if let returnFraction, (0...1).contains(returnFraction),
-               now - returnedAt <= 0.10, samples.count < 32 {
+               now <= returnedAt + 0.10, samples.count < 32,
+               samples[0].stamp > (recheckedAt ?? -.infinity) + Self.phase,
+               !samples.contains(where: { $0.historyGap }) {
                 var local = returnFraction * height
                 for packet in samples[..<first] {
                     local = min(height, max(0, local + CGFloat(packet.report.dy)))
@@ -247,7 +262,8 @@ struct M240Travel {
                 let crossing = min(height, max(0, local + consumed))
                 let anchored = VerticalPath(fraction: crossing / height, steps: steps)
                 let predicted = anchored.finish(span: height)
-                if predicted.clipped && abs(predicted.y - at * height) <= 1 {
+                let error = abs(predicted.y - at * height)
+                if (predicted.clipped && error <= 1) || (clipped && error <= 1e-9) {
                     vertical = anchored
                 }
             }
@@ -257,7 +273,7 @@ struct M240Travel {
         guard screen.id == display, let touch = points.last, touch.distance <= 0.5,
               let index = points.lastIndex(where: { $0.distance > 0.5 }),
               index + 1 < points.count, points[index + 1].time - points[index].time <= 0.025,
-              now >= touch.time, now - points[index].time <= 0.1 else { return boundary(.noAnchor) }
+              now >= touch.time, now <= points[index].time + 0.1 else { return boundary(.noAnchor) }
         let anchor = points[index]
         let (gain, estimate, start) = calibration(through: anchor, samples: samples, sign: sign)
         var distance = anchor.distance, y = anchor.y, extra: CGFloat = 0, remaining: CGFloat = 0

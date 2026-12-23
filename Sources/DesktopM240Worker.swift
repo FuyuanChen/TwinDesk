@@ -10,16 +10,21 @@ struct M240Packet {
     let serial: UInt32
     let stamp: Double
     let report: M240Report
+    // Local .sample metadata only. A suffix can still describe an outward
+    // push even when it cannot be integrated from the previous return.
+    let historyGap: Bool
 
     init(_ op: Op, _ serial: UInt32 = 0, _ report: M240Report = M240Report(dx: 0, dy: 0, buttons: 0, wheel: 0),
-         stamp: Double = ProcessInfo.processInfo.systemUptime) {
+         stamp: Double = ProcessInfo.processInfo.systemUptime, historyGap: Bool = false) {
+        precondition(!historyGap || op == .sample)
         self.op = op
         self.serial = serial
         self.report = report
         self.stamp = stamp
+        self.historyGap = historyGap
     }
     var bytes: [UInt8] {
-        var data: [UInt8] = [op.rawValue, report.buttons, UInt8(truncatingIfNeeded: report.wheel), 0]
+        var data: [UInt8] = [op.rawValue, report.buttons, UInt8(truncatingIfNeeded: report.wheel), historyGap ? 1 : 0]
         for v in [report.dx, report.dy] {
             data += [UInt8(truncatingIfNeeded: v), UInt8(truncatingIfNeeded: v >> 8)]
         }
@@ -28,7 +33,9 @@ struct M240Packet {
         return data
     }
     init?(_ bytes: [UInt8]) {
-        guard bytes.count == 20, let op = Op(rawValue: bytes[0]), bytes[1] < 8, bytes[3] == 0 else { return nil }
+        guard bytes.count == 20, let op = Op(rawValue: bytes[0]), bytes[1] < 8,
+              bytes[3] == 0 || (op == .sample && bytes[3] == 1) else { return nil }
+        historyGap = bytes[3] == 1
         func axis(_ i: Int) -> Int { Int(Int16(bitPattern: UInt16(bytes[i]) | UInt16(bytes[i + 1]) << 8)) }
         let x = axis(4), y = axis(6)
         guard (-2048...2047).contains(x), (-2048...2047).contains(y) else { return nil }
@@ -111,6 +118,35 @@ final class M240Channel {
     }
 }
 
+// One buffer per shared listener. Dropping any prefix invalidates the
+// return anchor for the rest of this listener, not the current motion.
+struct M240SampleHistory {
+    private var frames = [(M240Report, Double)]()
+    private var gap = false
+
+    mutating func interrupt() {
+        frames.removeAll(keepingCapacity: true)
+        gap = true
+    }
+
+    mutating func append(_ frame: M240Report, stamp: Double) {
+        guard stamp.isFinite, stamp > 0 else { interrupt(); return }
+        frames.append((M240Report(dx: frame.dx, dy: frame.dy, buttons: 0, wheel: 0), stamp))
+        while frames.count > 32 || stamp > frames[0].1 + 0.1 {
+            frames.removeFirst()
+            gap = true
+        }
+    }
+
+    // A final age check is necessary after draining the shared queue. Use
+    // one clock reading for the entire batch, including its continuity bit.
+    func packets(serial: UInt32, now: Double) -> [M240Packet] {
+        let fresh = frames.filter { now <= $0.1 + 0.1 }
+        let incomplete = gap || fresh.count != frames.count
+        return fresh.map { M240Packet(.sample, serial, $0.0, stamp: $0.1, historyGap: incomplete) }
+    }
+}
+
 struct M240Approach {
     private var horizontal = 0
     private var time = -Double.infinity
@@ -119,7 +155,7 @@ struct M240Approach {
     }
     func accepts(_ direction: Int, at now: Double) -> Bool {
         if direction == 0 { return true } // Explicit "control" button on A.
-        return now >= time && now - time <= 0.10 &&
+        return now >= time && now <= time + 0.10 &&
             ((direction == -1 && horizontal < 0) || (direction == 1 && horizontal > 0))
     }
 }
@@ -151,7 +187,7 @@ final class M240Worker {
     private var approach = M240Approach()
     private var serial: UInt32?
     private var silence = M240Silence()
-    private var samples = [(M240Report, Double)]()
+    private var samples = M240SampleHistory()
     private var sharedEpoch: UInt32 = 0
     private var pushDirection = 0
     private let parent = getppid()
@@ -197,7 +233,7 @@ final class M240Worker {
         guard targets.count == 1, let id = targets.first, let m = M240Device(id: id) else { finish(77) }
         mouse = m
         approach = M240Approach()
-        samples.removeAll(keepingCapacity: true)
+        samples = M240SampleHistory()
         sharedEpoch = release
         let openedAt = now
         var inwardSince: Double?
@@ -208,22 +244,15 @@ final class M240Worker {
             let observed = stamp == 0 ? current : stamp
             // Even a recent report may predate the new shared listener.
             guard observed >= openedAt else { return }
-            let age = current - observed
-            guard age >= 0 && age <= 0.10, frame.buttons == 0 else {
-                self.samples.removeAll(keepingCapacity: true)
+            guard observed <= current, current <= observed + 0.10, frame.buttons == 0 else {
+                self.samples.interrupt()
                 self.approach = M240Approach()
                 return
             }
             guard frame.dx != 0 || frame.dy != 0 else { return }
             self.approach.observe(dx: frame.dx, now: observed)
-            if stamp == 0 {
-                // A fresh callback can attest direction without a device
-                // clock, but it cannot justify reconstructing displacement.
-                self.samples.removeAll(keepingCapacity: true)
-            } else {
-                self.samples.append((M240Report(dx: frame.dx, dy: frame.dy, buttons: 0, wheel: 0), stamp))
-                while self.samples.count > 32 || stamp - self.samples[0].1 > 0.1 { self.samples.removeFirst() }
-            }
+            // An unstamped callback attests direction only.
+            self.samples.append(frame, stamp: stamp)
             guard self.pushDirection != 0, frame.dx != 0 else { return }
             // A very short reversal may happen entirely between two polls.
             // Keep a small inward nudge armed only for the fast-stroke window.
@@ -304,11 +333,11 @@ final class M240Worker {
         // Serialize the just-closed shared epoch before granting ownership.
         // These samples can initialize the cursor but never become .motion.
         if packet.report.dx != 0 {
-            for (frame, stamp) in samples where now - stamp <= 0.1 {
-                guard link.send(M240Packet(.sample, packet.serial, frame, stamp: stamp)) else { finish(1) }
+            for sample in samples.packets(serial: packet.serial, now: now) {
+                guard link.send(sample) else { finish(1) }
             }
         }
-        samples.removeAll(keepingCapacity: true)
+        samples = M240SampleHistory()
         guard link.send(M240Packet(.granted, packet.serial)) else { finish(1) }
     }
     private func release(_ id: UInt32, expired: Bool, direction: Int) {

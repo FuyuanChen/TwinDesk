@@ -551,13 +551,20 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         // Use the post-release position including the ordered tail. The
         // sampled cursor may already have lost vertical motion at a corner.
         let returnFraction = (destination.y - screen.bounds.minY) / max(1, screen.bounds.height - 1)
-        m240.onClippedPush { [weak self, weak watcher] in
+        var crossing = M240Travel(returnedAt: returned, returnDistance: distance, returnFraction: returnFraction)
+        m240.onClippedPush(ready: { [weak self, weak watcher] opened in
+            guard let self, let watcher, self.watcher === watcher else { return }
+            crossing.listenerReady(at: opened) {
+                let p = DesktopCaptureSystem.mouseLocation
+                guard screen.isOuterEdge(p, side: self.side, in: self.screens),
+                      DesktopCaptureSystem.buttons == 0 else { return nil }
+                return (screen.fraction(at: p), ProcessInfo.processInfo.systemUptime)
+            }
+        }) { [weak self, weak watcher] in
             guard let self, let watcher, self.watcher === watcher else { return }
             let p = DesktopCaptureSystem.mouseLocation
             guard screen.isOuterEdge(p, side: self.side, in: self.screens) else { return }
-            self.enter(on: screen, at: screen.fraction(at: p),
-                       crossing: M240Travel(returnedAt: returned, returnDistance: distance,
-                                            returnFraction: returnFraction))
+            self.enter(on: screen, at: screen.fraction(at: p), crossing: crossing)
         }
     }
 
