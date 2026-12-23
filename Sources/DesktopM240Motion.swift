@@ -35,6 +35,35 @@ struct M240SpeedProfile {
             curve.append(Sample(speed: speed, gain: max(gain, curve.last?.gain ?? 0)))
         }
         learned = curve.count
+        extendEndpoints()
+    }
+
+    // A validated approach already tells us how fast A moved on this
+    // stroke. Keep that observation local to the stream until three
+    // consistent approaches qualify a persistent band. Disagreement in
+    // the same band, or an established profile, takes precedence.
+    func forStroke(_ sample: (speed: Double, gain: CGFloat)?) -> Self {
+        guard learned == 0, let sample else { return self }
+        let index = Self.cuts.firstIndex(where: { sample.speed < $0 }) ?? Self.cuts.count
+        let band = bands[index]
+        // A single extreme slope needs corroboration. A bucket cut must
+        // not make contradictory measurements of one speed look distinct.
+        guard let recent = band.last, recent.speed == sample.speed, recent.gain == sample.gain,
+              abs(recent.gain - gain(at: recent.speed)) <= 0.5,
+              bands.enumerated().allSatisfy({ i, history in
+                  history.allSatisfy { other in
+                      let nearby = abs(other.speed - recent.speed) <= 0.12 * max(other.speed, recent.speed)
+                      return (i != index && !nearby) || abs(other.gain - recent.gain) <= max(0.08, recent.gain * 0.12)
+                  }
+              })
+        else { return self }
+        var local = self
+        local.curve = [recent]
+        local.extendEndpoints()
+        return local
+    }
+
+    private mutating func extendEndpoints() {
         // Fade out unobserved endpoints as measurements approach them.
         // Crossing a band cut must not switch the whole curve at once.
         if let first = curve.first, first.speed > 150 {
@@ -81,19 +110,60 @@ struct M240Motion {
     private var segment: (length: Double, seconds: Double)?
     private var speed: Double?
     private var reports = 0
+    private var lastLength: Double?
+    private var interval: Double?
+    private var period: Double?
+    private var run = 0
 
     init(_ profile: M240SpeedProfile, entryTime: TimeInterval? = nil) {
         self.profile = profile
         self.entryTime = entryTime.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
     }
 
+    private mutating func updateCadence(length: Double, at time: Double, tolerance: Double) {
+        defer { lastLength = length }
+        // Equal-length runs let us estimate cadence without turning FIFO
+        // jitter into changes in pointer gain. Pair intervals to cancel
+        // alternating latency, including two reports with the same stamp.
+        if let last, lastLength == length, time - last <= 0.050 + tolerance {
+            let elapsed = time - last
+            if let interval {
+                let pair = (elapsed + interval) * 0.5
+                if pair >= 0.001 - tolerance {
+                    // When two consecutive periods agree on a new cadence,
+                    // follow the pace change instead of dragging stale speed.
+                    if let old = period, abs(elapsed - interval) <= pair * 0.15 + 2 * tolerance,
+                       max(old, pair) + 2 * tolerance >= 1.5 * min(old, pair) {
+                        period = pair
+                    } else {
+                        period = period.map { $0 + (pair - $0) * 0.25 } ?? pair
+                    }
+                } else {
+                    // Three or more bunched reports have no usable pair
+                    // cadence. Fall back to total counts in a timed window.
+                    run = 0
+                    period = nil
+                }
+            }
+            interval = elapsed
+            run = min(8, run + 1)
+        } else {
+            interval = nil
+            period = nil
+            run = 1
+        }
+    }
+
     mutating func scale(dx: Int, dy: Int, at time: Double, current: CGFloat) -> CGFloat {
         guard dx != 0 || dy != 0, time.isFinite, time > 0 else { return current }
+        if let last, time < last { return current }
         let length = hypot(Double(dx), Double(dy))
+        let priorLength = lastLength
+        let tolerance = max(1e-9, time.ulp)
+        updateCadence(length: length, at: time, tolerance: tolerance)
         // An exclusive callback can predate stream creation. Entry is only
         // an idle reference until the first sample, never a sample itself.
         // Two uptime readings can lose one ULP at the 80 ms boundary.
-        let tolerance = max(1e-9, time.ulp)
         if let origin = last ?? entryTime, time > origin, time - origin >= 0.080 - tolerance {
             // Rest ends seam protection even before the first or second
             // report. Do not estimate velocity across the silent interval.
@@ -116,7 +186,6 @@ struct M240Motion {
             window = time
             return current
         }
-        guard time >= previous else { return current }
         reports += 1
         if time == previous {
             // Preserve the physical counts of equal-clock reports for the
@@ -142,17 +211,52 @@ struct M240Motion {
             seconds += segment.seconds
         }
         let instant = min(32_000, lengthSum / seconds)
+        let prior = segment
+        let travel = distance
         segment = (distance, dt)
         window = time
         distance = 0
         let previousSpeed = speed ?? instant
-        let filtered = previousSpeed + (instant - previousSpeed) * (1 - exp(-dt / 0.010))
+        var filtered = previousSpeed + (instant - previousSpeed) * (1 - exp(-dt / 0.010))
         speed = filtered
         guard !protected else { return current }
+        var fall = min(0.2, 18 * dt)
+        var rise = fall
+        if let prior, let priorLength {
+            let span = max(dt, prior.seconds)
+            let rate = (travel + prior.length) / (dt + prior.seconds)
+            // Both the per-report counts and the complete time windows
+            // must agree on a large step. A timing gap alone is not one.
+            let step = span <= 0.020 + tolerance && abs(dt - prior.seconds) <= 0.15 * span + 2 * tolerance
+                && max(length, priorLength) >= 2.5 * min(length, priorLength)
+                && max(travel, prior.length) >= max(6, 2.5 * min(travel, prior.length))
+                && (length > priorLength) == (travel > prior.length)
+            // Include a two-count diagonal at 125 Hz (~354 counts/s).
+            let fine = max(travel, prior.length) <= 8 && travel + prior.length <= 375 * (dt + prior.seconds + tolerance)
+                && dt <= 0.032 + tolerance && prior.seconds < 0.080
+            if run >= 8, let period {
+                filtered = min(32_000, length / period)
+            } else if step {
+                filtered = min(32_000, travel / dt)
+            } else if fine && filtered > 1.25 * rate {
+                // Don't bias ordinary low-speed quantization downward.
+                filtered = rate
+            }
+            // Shed stale acceleration quickly on small corrections. Limit
+            // the extra braking on a large report to two points of travel.
+            if fine || step { fall = max(fall, min(0.75, 2 / travel)) }
+            if step { rise = max(rise, min(0.75, 96 * dt)) }
+            speed = filtered
+        } else if first == nil, let priorLength, dt <= 0.020 + tolerance,
+                  travel == length, min(length, priorLength) >= 6,
+                  max(length, priorLength) <= 1.5 * min(length, priorLength) {
+            // After rest the first large report has no usable timing.
+            // A second comparable one now confirms the faster stroke.
+            rise = max(rise, min(0.75, 96 * dt))
+        }
         // Remove uptime subtraction noise at curve knots. An infinitesimal
         // gain error can tip a half-point to a different wire coordinate.
         let target = profile.gain(at: (filtered * 100).rounded() / 100)
-        let limit = min(0.2, 18 * dt)
-        return current + max(-limit, min(limit, target - current))
+        return current + max(-fall, min(rise, target - current))
     }
 }

@@ -152,17 +152,44 @@ struct M240Travel {
         return (1, fallback, nil)
     }
 
-    // Reuse only the fitted, still-unclipped part of a successful approach.
+    // Reuse only the still-unclipped part of a successful approach.
     // The first HID report has no known start time. Count motion *after* it
     // over the actual device span, independent of the cursor polling cadence.
-    private func learningSpeed(from start: Point, through anchor: Point, splitAt: Double,
-                               samples: [M240Packet], sign: CGFloat, gain: CGFloat, size: CGSize) -> Double? {
+    private func learningSample(from fitted: Point?, through anchor: Point, splitAt: Double,
+                                samples: [M240Packet], sign: CGFloat, landingGain: CGFloat,
+                                size: CGSize, now: Double) -> (Double, CGFloat)? {
+        // At 125 Hz, six one-count reports at 0.75 pt/count move just
+        // 4.5 pt. For learning only, allow one longer, tightly checked fit.
+        // Never retry a rejected five-point approach with a shorter suffix.
+        let slow = fitted == nil
+        if slow && points.contains(where: { anchor.time - $0.time <= 0.050 && $0.distance - anchor.distance >= 5 }) {
+            return nil
+        }
+        let head = samples[0]
+        guard let start = fitted ?? points.first(where: {
+            anchor.time <= $0.time + 0.080 && (!head.historyGap || $0.time > head.stamp + Self.phase)
+        }) else { return nil }
         let part = samples.filter { $0.stamp > start.time && $0.stamp < anchor.time }
         guard part.count >= 3, let first = part.first, let last = part.last,
-              first.stamp - start.time <= 0.020, last.stamp - first.stamp >= 0.010,
+              last.stamp - first.stamp >= 0.010,
               let touch = points.first(where: { $0.time > anchor.time }),
               splitAt < touch.time - Self.phase, (0.002...0.020).contains(splitAt - last.stamp),
               touch.time - anchor.time <= 0.020 else { return nil }
+
+        let idle = first.stamp - start.time > 0.020
+        if slow || idle {
+            // A dropped prefix is harmless only when a retained report
+            // predates the whole fitted interval. Never bridge a gap.
+            guard now <= head.stamp + 0.1, !head.historyGap || head.stamp < start.time - Self.phase,
+                  samples.allSatisfy({ $0.historyGap == head.historyGap && abs($0.stamp - start.time) > Self.phase })
+            else { return nil }
+        }
+        if idle {
+            // Ignore a proven stationary lead-in, never a mid-stroke pause.
+            let lead = points.filter { $0.time >= start.time && $0.time < first.stamp }
+            guard let end = lead.last, first.stamp - end.time <= 0.020,
+                  lead.allSatisfy({ $0.distance == start.distance && $0.y == start.y }) else { return nil }
+        }
 
         var counts = 0.0
         var previous = first.stamp
@@ -174,6 +201,16 @@ struct M240Travel {
         }
         let speed = counts / (last.stamp - first.stamp)
         guard (40...32_000).contains(speed) else { return nil }
+
+        var gain = landingGain
+        if slow {
+            let dx = start.distance - anchor.distance, dy = anchor.y - start.y
+            let x = part.reduce(CGFloat.zero) { $0 + CGFloat($1.report.dx) * sign }
+            let y = part.reduce(CGFloat.zero) { $0 + CGFloat($1.report.dy) }
+            guard speed < 225, dx >= 3, x >= 4 else { return nil }
+            gain = (dx * x + dy * y) / (x * x + y * y)
+            guard (0.5...2.5).contains(gain) else { return nil }
+        }
 
         // Demand independently visible progress and agreement on both axes.
         // A single missed report, reversal or clipped poll can be tolerable
@@ -188,6 +225,7 @@ struct M240Travel {
             guard q.time - prior.time <= 0.020, q.distance <= prior.distance,
                   q.distance > 0.5, q.distance < size.width - 1.5,
                   q.y > 0.5, q.y < size.height - 1.5 else { return nil }
+            let previousCount = i
             while i < part.count && part[i].stamp < q.time - Self.phase {
                 let dx = CGFloat(part[i].report.dx) * sign, dy = CGFloat(part[i].report.dy)
                 let seconds = i == 0 ? (last.stamp - first.stamp) / Double(part.count - 1)
@@ -198,14 +236,14 @@ struct M240Travel {
                 y += dy
                 i += 1
             }
-            let tolerance: CGFloat = short ? 0.5 : max(1.5, (start.distance - q.distance) * 0.05)
+            let tolerance: CGFloat = slow ? 0.25 : (short ? 0.5 : max(1.5, (start.distance - q.distance) * 0.05))
             guard i == part.count || part[i].stamp > q.time + Self.phase,
                   hypot(start.distance - q.distance - x * gain, q.y - start.y - y * gain)
                     <= tolerance else { return nil }
-            if q.distance < prior.distance { moves += 1 }
+            if q.distance < prior.distance && (!slow || i > previousCount) { moves += 1 }
             prior = q
         }
-        return i == part.count && moves >= 2 ? speed : nil
+        return i == part.count && moves >= (slow ? 4 : 2) ? (speed, gain) : nil
     }
 
     func resolve(side: DesktopSide, on screen: CaptureScreen, at current: CGPoint,
@@ -306,12 +344,11 @@ struct M240Travel {
             }
         }
         guard let splitAt else { return boundary(estimate == .uncertain ? .uncertainBoundary : .short) }
-        let speed = start.flatMap {
-            learningSpeed(from: $0, through: anchor, splitAt: splitAt, samples: samples,
-                          sign: sign, gain: gain, size: screen.frame.size)
-        }
+        let learned = estimate == .uncertain ? nil : learningSample(
+            from: start, through: anchor, splitAt: splitAt, samples: samples,
+            sign: sign, landingGain: gain, size: screen.frame.size, now: now)
         return Landing(fraction: y / height, overflow: extra, remainingY: remaining,
-                       gain: gain, estimate: estimate, calibration: speed.map { ($0, gain) },
+                       gain: gain, estimate: estimate, calibration: learned,
                        vertical: steps.isEmpty ? nil : VerticalPath(fraction: y / height, steps: steps))
     }
 }

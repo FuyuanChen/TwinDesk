@@ -69,6 +69,43 @@ import AppKit
         return saved
     }
 
+    static func firstApproach(_ learned: M240SpeedProfile) {
+        for (count, ratio) in [(1, 0.75), (8, 1.25), (16, 2.0)] {
+            let sample = (speed: Double(count * 125), gain: CGFloat(ratio))
+            var history = cold
+            for n in 1...3 {
+                history.observe(speed: sample.speed, gain: sample.gain)
+                let stroke = history.forStroke(sample)
+                precondition(stroke.learned == (n == 3 ? 1 : 0))
+                precondition(stroke.gain(at: sample.speed) == sample.gain)
+                if n < 3 {
+                    precondition(history.forStroke(nil).gain(at: sample.speed) == cold.gain(at: sample.speed))
+                }
+                var s = stream(count == 1 ? 1 : sample.gain, stroke)
+                for i in 1...32 {
+                    _ = s.handleM240(dx: count, dy: 0, buttons: 0, wheel: 0, now: 1 + Double(i) * 0.008)
+                    if i > 4 { precondition(s.gain == sample.gain) }
+                }
+            }
+        }
+        var conflict = cold
+        conflict.observe(speed: 125, gain: 0.75)
+        conflict.observe(speed: 125, gain: 1.5)
+        precondition(conflict.forStroke((125, 1.5)).gain(at: 125) == cold.gain(at: 125))
+        precondition(conflict.forStroke((.nan, 1.5)).gain(at: 125) == cold.gain(at: 125))
+        var border = cold
+        border.observe(speed: 1099, gain: 1)
+        border.observe(speed: 1100, gain: 1.6)
+        precondition(border.forStroke((1100, 1.6)).gain(at: 1100) == cold.gain(at: 1100))
+        var extreme = cold
+        extreme.observe(speed: 125, gain: 2.5)
+        precondition(extreme.forStroke((125, 2.5)).gain(at: 125) == cold.gain(at: 125))
+        var warm = learned
+        warm.observe(speed: 2000, gain: 0.75)
+        precondition(warm.forStroke((2000, 0.75)).gain(at: 2000) == 2)
+        print("PASS: first approach affects only its own stroke, three-sample learning and conflicting samples")
+    }
+
     static func precision(_ profile: M240SpeedProfile) {
         for entry: CGFloat in [0.5, 1, 1.5, 2, 2.5] {
             for mode in [nil, cold, profile] {
@@ -115,7 +152,9 @@ import AppKit
             let previous = s.gain
             let t = 1 + Double(i) * 0.008
             let frames = s.handleM240(dx: dx, dy: 0, buttons: 0, wheel: 0, now: t)
-            precondition(abs(s.gain - previous) <= 0.144001)
+            if i == 21 { precondition(s.gain == 1.25) }
+            else if i == 22 { precondition(s.gain == 0.75) }
+            else { precondition(abs(s.gain - previous) <= 0.144001) }
             if i <= 20 { precondition(s.gain >= previous && frames.count == 1) }
             if i == 20 { precondition(s.gain == 2) }
             if i > 20 { precondition(s.gain <= previous) }
@@ -142,6 +181,30 @@ import AppKit
         }
         precondition(abs(straight.gain - 1.25) < 1e-10)
         print("PASS: 62.5 to 1000 Hz, rapid acceleration and braking, no movement at rest, first fine correction, diagonal symmetry")
+    }
+
+    static func fineReversal(_ profile: M240SpeedProfile) {
+        for sign in [-1, 1] {
+            for size in [1, 2] {
+                for axis in [(sign * size, 0), (0, sign * size), (sign * size, -sign * size)] {
+                    var s = stream(2, profile)
+                    for i in 1...24 {
+                        _ = s.handleM240(dx: 16, dy: 0, buttons: 0, wheel: 0, now: 1 + Double(i) * 0.008)
+                    }
+                    let length = hypot(Double(axis.0), Double(axis.1))
+                    let target = profile.gain(at: (length * 12500).rounded() / 100)
+                    var extra: CGFloat = 0
+                    for i in 25...28 {
+                        _ = s.handleM240(dx: axis.0, dy: axis.1, buttons: 0, wheel: 0, now: 1 + Double(i) * 0.008)
+                        extra += abs(s.gain - target) * length
+                    }
+                    precondition(extra < 1.25 && abs(s.gain - target) < 1e-8)
+                    _ = s.handleM240(dx: 16 * sign, dy: 0, buttons: 0, wheel: 0, now: 1.232)
+                    precondition(s.gain >= target + 0.74 && s.gain <= 2)
+                }
+            }
+        }
+        print("PASS: horizontal, vertical and diagonal fine corrections after a sweep, then immediate reacceleration")
     }
 
     static func idleBoundary(_ profile: M240SpeedProfile) {
@@ -231,6 +294,18 @@ import AppKit
 
     static func bluetooth(_ profile: M240SpeedProfile) {
         for p in [cold, profile] {
+            var spaced = stream(1, p)
+            for i in 1...100 {
+                let t = 1 + Double(i * 49 + (i.isMultiple(of: 2) ? 0 : 17)) / 2000
+                _ = spaced.handleM240(dx: 24, dy: 0, buttons: 0, wheel: 0, now: t)
+                if i > 40 { precondition(abs(spaced.gain - p.gain(at: 979.59)) < 1e-8) }
+            }
+            var resumed = stream(p.gain(at: 0), p)
+            for i in 1...2 {
+                _ = resumed.handleM240(dx: 16, dy: 0, buttons: 0, wheel: 0, now: 2 + Double(i) * 0.008)
+                let expected = p.gain(at: 0) + (i == 1 ? 0 : min(0.75, p.gain(at: 2000) - p.gain(at: 0)))
+                precondition(abs(resumed.gain - expected) < 1e-8)
+            }
             for ms in [15, 16] {
                 for late in [0, 1, 2, 4, 8] {
                     var s = stream(1, p)
@@ -242,17 +317,19 @@ import AppKit
                     precondition(!s.closed)
                 }
             }
-            var paired = stream(1, p)
-            for i in 1...120 {
-                let t = 1 + Double(i) * 0.016
-                for _ in 0..<2 {
-                    _ = paired.handleM240(dx: 8, dy: 0, buttons: 0, wheel: 0, now: t, sampledAt: t)
+            for count in 2...4 {
+                var paired = stream(1, p)
+                for i in 1...120 {
+                    let t = 1 + Double(i * count) * 0.008
+                    for _ in 0..<count {
+                        _ = paired.handleM240(dx: 8, dy: 0, buttons: 0, wheel: 0, now: t, sampledAt: t)
+                    }
+                    if i > 40 { precondition(abs(paired.gain - p.gain(at: 1000)) < 0.00001) }
                 }
-                if i > 40 { precondition(abs(paired.gain - p.gain(at: 1000)) < 0.00001) }
+                precondition(!paired.closed)
             }
-            precondition(!paired.closed)
         }
-        print("PASS: 20 alternating 15 and 16 ms cadence strokes plus two equal-clock traces, cold and learned gains")
+        print("PASS: 20 alternating 15 and 16 ms cadence strokes plus six equal-clock traces, cold and learned gains")
     }
 
     static func jitter() {
@@ -364,8 +441,10 @@ import AppKit
 
     static func main() {
         let p = learning()
+        firstApproach(p)
         precision(p)
         tempo(p)
+        fineReversal(p)
         timing()
         jitter()
         bluetooth(p)

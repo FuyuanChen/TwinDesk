@@ -381,7 +381,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             m240.metrics?.learnedBands = profile.learned
         }
         startControlTimer()
-        beginStream()
+        beginStream(calibration: resolved?.calibration)
         // Count entry only once the local stream has submitted its first
         // frame. A grant alone does not imply forwarding or B reception.
         guard handoff === transfer, running, stream != nil else { return }
@@ -447,11 +447,11 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         beginStream()
     }
 
-    private func beginStream() {
+    private func beginStream(calibration: (speed: Double, gain: CGFloat)? = nil) {
         stream = DesktopStream(size: session.desktopSize, verticalFraction: fraction,
                                now: ProcessInfo.processInfo.systemUptime, side: side,
                                doubleClickInterval: NSEvent.doubleClickInterval, entry: landing)
-        if adaptive { stream?.followSpeed(profile) }
+        if adaptive { stream?.followSpeed(profile.forStroke(calibration)) }
         changed(true)
         let flags = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
         emit(stream?.begin(capsLock.begin(flags)) ?? [])

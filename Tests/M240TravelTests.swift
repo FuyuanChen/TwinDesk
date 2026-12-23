@@ -292,6 +292,75 @@ struct M240TravelTests {
         print("PASS: M240 \(rig.side) 501 phase offsets, start/anchor, merged bursts, direction and next speed")
     }
 
+    static func slowLearning(_ rig: Rig) {
+        typealias Tick = (Double, CGFloat, CGFloat)
+        func solve(_ ticks: [Tick], _ samples: [M240Packet], delay: Double = 0.002,
+                   line: UInt = #line) -> (speed: Double, gain: CGFloat)? {
+            let landing = rig.history(ticks).resolve(side: rig.side, on: rig.screen,
+                at: rig.point(0, 540), samples: samples, now: ticks.last!.0 + delay)
+            precondition(landing.estimate == .unit && landing.gain == 1 && landing.overflow == 0.25 &&
+                         landing.remainingY == 0 && landing.fraction == 0.5, "changed seam at line \(line)")
+            rig.first(landing, 0.25, 450, line: line)
+            return landing.calibration
+        }
+
+        for (step, count) in [(0.008, 6), (0.016, 5)] {
+            var ticks = [Tick](), samples = [M240Packet]()
+            for i in 0...count {
+                let time = 0.100 + Double(i) * step
+                let distance = 0.75 + CGFloat(count - i) * 0.75
+                ticks.append((time, distance, 540))
+                if i < count && step > 0.008 { ticks.append((time + 0.008, distance, 540)) }
+                samples.append(rig.sample(time + step - 0.004, 1))
+            }
+            ticks.append((0.100 + Double(count + 1) * step, 0, 540))
+            let learned = solve(ticks, samples)
+            precondition(learned?.gain == 0.75 && abs((learned?.speed ?? 0) - 1 / step) < 1e-8)
+            precondition(solve(ticks, samples, delay: 0.060) == nil)
+            let fast = samples.map { rig.sample(0.100 + ($0.stamp - 0.100) * 0.004 / step, 1) }
+            precondition(solve(ticks.map { (0.100 + ($0.0 - 0.100) * 0.004 / step, $0.1, $0.2) }, fast) == nil)
+
+            var noise = ticks
+            noise[2].2 += 0.5
+            precondition(solve(noise, samples) == nil)
+            var unordered = samples
+            unordered[0] = rig.sample(0.100, 1)
+            precondition(solve(ticks, unordered) == nil)
+            unordered[0] = rig.sample(0.100 + step, 1)
+            precondition(solve(ticks, unordered) == nil)
+            var missed = samples
+            missed.remove(at: 2)
+            precondition(solve(ticks, missed) == nil)
+            var reversed = samples
+            reversed[2] = rig.sample(samples[2].stamp, -1)
+            precondition(solve(ticks, reversed) == nil)
+
+            // A truncated prefix can only teach from a fully covered suffix.
+            let truncated = samples.map { M240Packet(.sample, 17, $0.report, stamp: $0.stamp, historyGap: true) }
+            precondition(solve(ticks, truncated)?.gain == 0.75)
+            precondition(solve(ticks, Array(truncated.suffix(4))) == nil)
+            precondition(solve(ticks, [samples[0]] + truncated.dropFirst()) == nil)
+        }
+
+        // Four stationary polls, then three clean moves. The idle time
+        // before the first report does not change the measured speed.
+        let path: [Tick] = [(0.100, 32, 540), (0.108, 32, 540), (0.116, 32, 540), (0.124, 32, 540),
+                            (0.132, 22, 540), (0.140, 12, 540), (0.148, 2, 540), (0.156, 0, 540)]
+        let packets = [0.128, 0.136, 0.144, 0.152].map { rig.sample($0, 8) }
+        for drift: CGFloat in [0, 0.25] {
+            var ticks = path
+            ticks[1].2 += drift
+            let landing = rig.history(ticks).resolve(side: rig.side, on: rig.screen,
+                at: rig.point(0, 540), samples: packets, now: 0.158)
+            precondition(landing.estimate == .calibrated && landing.gain == 1.25 && landing.overflow == 8)
+            rig.first(landing, 8, 450)
+            if drift == 0 {
+                precondition(landing.calibration?.gain == 1.25 && abs((landing.calibration?.speed ?? 0) - 1000) < 1e-8)
+            } else { precondition(landing.calibration == nil) }
+        }
+        print("PASS: M240 \(rig.side) low-speed and stationary lead-in learning preserves the seam")
+    }
+
     static func learning(_ rig: Rig) {
         typealias Tick = (Double, CGFloat, CGFloat)
         // At a slow creep a one-point mismatch invalidates the learning
@@ -608,6 +677,7 @@ struct M240TravelTests {
             badCalibration(rig)
             timing(rig)
             learning(rig)
+            slowLearning(rig)
             fractional(rig)
             reentry(rig)
             cornerTurns(rig)
