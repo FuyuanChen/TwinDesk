@@ -7,6 +7,7 @@ private extension NSColor {
     }
 }
 enum Paint {
+    private static let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.1"
     private static let bg = C(0x10141b), panel = C(0x191f29), edge = C(0x303846), ink = C(0xf2f5fa)
     private static let dim = C(0xaebace), mint = C(0x7df1d1), ice = C(0xb0bfff)
     private static func rect(_ box: R,_ r: CGFloat,_ c: C,stroke: C? = nil,thickness: CGFloat = 1) {
@@ -92,7 +93,7 @@ enum Paint {
         rect(v.bounds,0,bg)
         logo(36,30)
         label("TwinDesk",89,25,138,24,ink,.bold)
-        label("1.0",218,34,60,13,mint,.bold,.left,true)
+        label(version,218,34,60,13,mint,.bold,.left,true)
         if !v.managing && v.scene != .live {
             dot(686,43,7,v.scene == .home || v.scene == .enter ? dim : mint)
             label("USB-C   /   " + mode,695,32,169,14,dim,.medium,.center)
@@ -139,7 +140,7 @@ enum Paint {
         let footer = desktop ? "仅共享键鼠     ·     不共享剪贴板、文件或屏幕画面" : "窗口失焦即断开     ·     不共享剪贴板或文件"
         label(footer,36,524,550,13,dim)
         let shortcut = v.activeShortcut ? "⌃ ⌥ ⌘ .    紧急断开" : "菜单栏 ◼  →  断开连接"
-        label(v.scene == .live ? (desktop ? shortcut : "ESC   结束并清空") : "USB NCM    /    1.0",570,524,294,13,dim,.medium,.right)
+        label(v.scene == .live ? (desktop ? shortcut : "ESC   结束并清空") : "USB NCM    /    " + version,570,524,294,13,dim,.medium,.right)
     }
 
     private static func home(desktop: Bool) {

@@ -18,17 +18,64 @@ final class DesktopCaptureLease {
     }
 }
 
+/// Swallowing a session event keeps it out of local apps, but WindowServer
+/// can still move A's cursor. Keep one fixed Quartz position for this crossing.
+/// B's position and AppKit's bottom-up screen coordinates never enter here.
+final class DesktopCursorAnchor {
+    private let point: CGPoint
+    private let read: () -> CGPoint?
+    private let warp: (CGPoint) -> Bool
+    private var missedChecks = 0
+
+    init?(on screen: CaptureScreen,
+          read: @escaping () -> CGPoint? = { CGEvent(source: nil)?.location },
+          warp: ((CGPoint) -> Bool)? = nil) {
+        guard let point = read(), screen.bounds.contains(point) else { return nil }
+        self.point = point
+        self.read = read
+        self.warp = warp ?? { position in
+            // A display can disappear before the layout notification arrives.
+            CGDisplayIsActive(screen.id) != 0 && CGDisplayBounds(screen.id) == screen.bounds &&
+                CGWarpMouseCursorPosition(position) == .success
+        }
+    }
+
+    private func aligned(_ current: CGPoint) -> Bool {
+        // Allow subpixel rounding on scaled displays. Avoid warping at rest.
+        abs(current.x - point.x) < 1 && abs(current.y - point.y) < 1
+    }
+
+    func hold(at location: CGPoint) -> Bool {
+        guard location.x.isFinite, location.y.isFinite else { return false }
+        return aligned(location) || warp(point)
+    }
+
+    func check() -> Bool {
+        guard let current = read() else { return false }
+        if aligned(current) {
+            missedChecks = 0
+            return true
+        }
+        // Only verify on the timer. A new mouse sample may already have
+        // moved the pointer again. Count only corrections with no effect.
+        guard hold(at: current), let result = read() else { return false }
+        missedChecks = result == current ? missedChecks + 1 : 0
+        return missedChecks <= 3
+    }
+}
+
 /// One active handoff, created only after A opts in, B approves and A crosses
 /// the edge. It owns no input history. Returning to A invalidates the port.
 final class DesktopHandoff {
     enum Failure: Equatable {
-        case permission, secureInput, filter, timeout, disabled, foreground
+        case permission, secureInput, filter, cursor, timeout, disabled, foreground
 
         var label: String {
             switch self {
             case .permission: return "待授权"
             case .secureInput: return "安全输入"
             case .filter: return "接管失败"
+            case .cursor: return "指针未固定"
             case .timeout: return "响应超时"
             case .disabled: return "系统暂停"
             case .foreground: return "后台未开"
@@ -39,6 +86,7 @@ final class DesktopHandoff {
             case .permission: return "请在 A 的辅助功能中允许当前 TwinDesk Lab，然后开启「后台与快捷键」。"
             case .secureInput: return "A 正在使用安全输入。请离开密码输入框，再从屏幕内侧移向边缘。"
             case .filter: return "A 无法接管完整的键鼠输入。请检查辅助功能授权，必要时重新打开应用。"
+            case .cursor: return "无法固定 A 的指针，已停止转发。请检查辅助功能授权和显示器连接后重试。"
             case .timeout: return "A 的键鼠响应超时，已交还本机。请将指针向内移动一小段再试。"
             case .disabled: return "系统已暂停键鼠转发，控制权在 A。请确认系统状态后重新移向边缘。"
             case .foreground: return "未能激活控制窗口。请让 TwinDesk 保持在前台后重试，或开启「后台与快捷键」。"
@@ -77,8 +125,30 @@ final class DesktopHandoff {
 
     private var port: CFMachPort?
     private var source: CFRunLoopSource?
+    private var cursor: DesktopCursorAnchor?
     var deliver: (NSEvent) -> Void = { _ in }
     var finish: (Route) -> Void = { _ in }
+
+    init(cursor: DesktopCursorAnchor) { self.cursor = cursor }
+
+    // Also called by the control timer for cursor updates that arrive
+    // after the tap callback, including the final movement in a burst.
+    func checkCursor() -> Bool { cursor?.check() == true }
+
+    func forward(_ input: NSEvent) {
+        guard cursor != nil else { return }
+        // Consume the original relative deltas even for coalesced frames.
+        // Delivery may synchronously return to A or disconnect and clear
+        // cursor. Never undo the return warp in that case.
+        deliver(input)
+        switch input.type {
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            if let cursor, let location = input.cgEvent?.location, !cursor.hold(at: location) {
+                finish(.unavailable(.cursor))
+            }
+        default: break
+        }
+    }
 
     var active: Bool {
         guard let port, CFMachPortIsValid(port) else { return false }
@@ -136,7 +206,7 @@ final class DesktopHandoff {
         switch route {
         case .forward:
             guard let input = NSEvent(cgEvent: event) else { finish(.unavailable(.filter)); return nil }
-            deliver(input)
+            forward(input)
             return nil
         case .returnLocal, .disconnect:
             finish(route)
@@ -148,6 +218,7 @@ final class DesktopHandoff {
     }
 
     func stop() {
+        cursor = nil
         guard let tap = port else { return }
         port = nil
         CGEvent.tapEnable(tap: tap, enable: false)

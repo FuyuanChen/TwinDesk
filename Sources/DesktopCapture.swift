@@ -179,6 +179,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                 nextPermissionCheck = now + 0.125
                 if let reason = DesktopHandoff.blocker { return interrupted(reason) }
             }
+            guard handoff.checkCursor() else { return interrupted(.cursor) }
             emit(stream?.flush(now: now) ?? [])
         } else if let window {
             if stream != nil {
@@ -228,7 +229,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     private func startHandoff(on screen: CaptureScreen) {
-        let transfer = DesktopHandoff()
+        guard let cursor = DesktopCursorAnchor(on: screen) else { return interrupted(.cursor) }
+        let transfer = DesktopHandoff(cursor: cursor)
         transfer.deliver = { [weak self, weak transfer] event in
             guard let self, let transfer, self.handoff === transfer, self.stream != nil else { return }
             self.forward(event)
@@ -244,9 +246,10 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         if let reason = transfer.start() { return interrupted(reason) }
         handoff = transfer
         nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.125
-        // The session filter consumes local pointer events even when the
-        // window server only allows foreground apps to hide the cursor.
+        // Hiding may require focus. Keep the anchor across app switches
+        // without activating TwinDesk or relying on foreground detachment.
         hidden = CGDisplayHideCursor(screen.id) == .success
+        guard transfer.checkCursor() else { return interrupted(.cursor) }
         beginStream()
     }
 
