@@ -55,7 +55,9 @@ final class ControlWindow: NSWindow {
 
 final class DesktopCapture: NSObject, NSWindowDelegate {
     private let session: Session
+    private let lease = DesktopCaptureLease()
     private var timer: Timer?
+    private var moveTimer: Timer?
     private var running = false
     private var watcher: DesktopEdgeWatcher?
     private var side: DesktopSide
@@ -67,18 +69,19 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private var backgroundEnabled: Bool
     var configuring = false {
         didSet {
-            if configuring { leave(restore: false) }
+            if configuring { leave() }
             watchEdge()
         }
     }
-    private var previousApp: NSRunningApplication?
     private var monitor: Any?
     private var stream: DesktopStream?
     private var deadline: TimeInterval = 0
-    private var waitingForActivation = false
     private var fraction: CGFloat = 0.5
     private var hidden = false
     private var detached = false
+    var canEnter: () -> Bool = { true }
+    var emergencyStop: (() -> Void)?
+    var engaged: Bool { entryScreen != nil }
     var changed: (Bool) -> Void = { _ in }
     var activationFailed: (DesktopHandoff.Failure) -> Void = { _ in }
 
@@ -90,24 +93,34 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
 
     func setBackgroundEnabled(_ enabled: Bool) {
         guard backgroundEnabled != enabled else { return }
-        leave(restore: false)
+        leave()
         backgroundEnabled = enabled
         watchEdge()
     }
 
     func resignFocus() {
-        if handoff == nil { leave(restore: false) }
+        guard !backgroundEnabled else { return }
+        leave()
+        watcher?.stop()
+        watcher = nil
+    }
+
+    @objc private func didActivate(_ note: Notification) {
+        if !backgroundEnabled && watcher == nil { watchEdge() }
     }
 
     func setSide(_ side: DesktopSide) {
         guard side != self.side else { return }
-        leave(restore: false)
+        leave()
         self.side = side
         watchEdge()
     }
 
     func start() {
+        guard !running else { return }
         running = true
+        NotificationCenter.default.addObserver(self, selector: #selector(didActivate),
+                                                name: NSApplication.didBecomeActiveNotification, object: NSApp)
         screens = CaptureScreen.current()
         watchEdge()
     }
@@ -115,7 +128,8 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     private func watchEdge(returnedAt: TimeInterval? = nil) {
         watcher?.stop()
         watcher = nil
-        guard running, entryScreen == nil, !configuring else { return }
+        guard running, entryScreen == nil, !configuring,
+              backgroundEnabled || (NSApp.isActive && !NSApp.isHidden) else { return }
         watcher = DesktopEdgeWatcher(side: side, screens: screens, returnedAt: returnedAt) { [weak self] source, screen in
             guard let self, self.watcher === source else { return }
             let p = NSEvent.mouseLocation
@@ -130,39 +144,51 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         RunLoop.main.add(t, forMode: .common)
     }
 
+    // Keep the last movement of a burst from waiting for the next regular
+    // timer poll. Never schedule a high-frequency timer while at rest.
+    private func forward(_ event: NSEvent) {
+        let frames = stream?.handle(event, now: ProcessInfo.processInfo.systemUptime) ?? []
+        emit(frames)
+        guard moveTimer == nil, stream?.movePending == true else { return }
+        let t = Timer(fire: Date(timeIntervalSinceNow: DesktopStream.moveInterval),
+                      interval: 0, repeats: false) { [weak self] _ in
+            self?.moveTimer = nil
+            guard self?.stream?.movePending == true else { return }
+            self?.tick()
+        }
+        moveTimer = t
+        RunLoop.main.add(t, forMode: .common)
+    }
+
     func displaysChanged() {
         let current = CaptureScreen.current()
         guard current != screens else { return }
         screens = current
         // Never warp to the former location of a disconnected display.
-        leave(restore: false, reposition: false)
+        leave(reposition: false)
         watchEdge()
     }
 
     private func tick() {
         guard !configuring else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        if IsSecureEventInputEnabled() { return interrupted(.secureInput) }
         if let handoff {
             guard handoff.active else { return interrupted(DesktopHandoff.blocker ?? .disabled) }
             if now >= nextPermissionCheck {
-                nextPermissionCheck = now + 0.25
+                nextPermissionCheck = now + 0.125
                 if let reason = DesktopHandoff.blocker { return interrupted(reason) }
             }
             emit(stream?.flush(now: now) ?? [])
         } else if let window {
             if stream != nil {
-                guard window.isKeyWindow, NSApp.isActive else { return leave(restore: false) }
+                guard window.isKeyWindow, NSApp.isActive else { return leave() }
                 emit(stream?.flush(now: now) ?? [])
             } else if now > deadline {
-                leave(restore: false)
+                leave()
                 activationFailed(.foreground)
             } else if window.isKeyWindow, NSApp.isActive {
                 capture(window)
-            } else if waitingForActivation && NSApp.isActive {
-                // AppKit can restore the ordinary window first when A was
-                // in the background. Finish the initial key-window request once.
-                waitingForActivation = false
-                window.makeKeyAndOrderFront(nil)
             }
         }
     }
@@ -174,7 +200,16 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     private func enter(on screen: CaptureScreen, at fraction: CGFloat) {
-        guard entryScreen == nil, running, !configuring, NSEvent.pressedMouseButtons == 0 else { return }
+        guard entryScreen == nil, running, !configuring, canEnter(), NSEvent.pressedMouseButtons == 0 else { return }
+        // A display notification can be queued behind an edge callback.
+        // Drop that crossing when an unplug or rearrangement changed its seam.
+        guard screens == CaptureScreen.current() else { return displaysChanged() }
+        guard !IsSecureEventInputEnabled() else { return activationFailed(.secureInput) }
+        // Revocation or an explicit foreground-only choice must not turn an
+        // edge gesture in another app into a forced focus switch.
+        let foreground = NSApp.isActive && !NSApp.isHidden && NSApp.keyWindow?.isVisible == true &&
+            NSApp.keyWindow?.isMiniaturized == false
+        guard lease.acquire(background: backgroundEnabled, foreground: foreground) else { return }
         watcher?.stop()
         watcher = nil
         startControlTimer()
@@ -184,38 +219,31 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             startHandoff(on: screen)
             return
         }
-        previousApp = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
-        waitingForActivation = !NSApp.isActive
         deadline = ProcessInfo.processInfo.systemUptime + 1.5
         let overlay = ControlWindow(screen: screen, at: NSEvent.mouseLocation)
         window = overlay
         overlay.delegate = self
         overlay.makeKeyAndOrderFront(nil)
-        if !NSApp.isActive {
-            if #available(macOS 14, *) { NSApp.activate() }
-            else { NSApp.activate(ignoringOtherApps: true) }
-        }
         if NSApp.isActive && overlay.isKeyWindow { capture(overlay) }
     }
 
     private func startHandoff(on screen: CaptureScreen) {
         let transfer = DesktopHandoff()
-        transfer.deliver = { [weak self] event in
-            guard let self, self.handoff != nil, self.stream != nil else { return }
-            let frames = self.stream?.handle(event, now: ProcessInfo.processInfo.systemUptime) ?? []
-            self.emit(frames)
+        transfer.deliver = { [weak self, weak transfer] event in
+            guard let self, let transfer, self.handoff === transfer, self.stream != nil else { return }
+            self.forward(event)
         }
-        transfer.finish = { [weak self] reason in
-            guard let self else { return }
+        transfer.finish = { [weak self, weak transfer] reason in
+            guard let self, let transfer, self.handoff === transfer else { return }
             switch reason {
-            case .disconnect: self.session.disconnect()
+            case .disconnect: self.disconnect()
             case .unavailable(let reason): self.interrupted(reason)
-            default: self.leave(restore: false)
+            default: self.leave()
             }
         }
         if let reason = transfer.start() { return interrupted(reason) }
         handoff = transfer
-        nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.25
+        nextPermissionCheck = ProcessInfo.processInfo.systemUptime + 0.125
         // The session filter consumes local pointer events even when the
         // window server only allows foreground apps to hide the cursor.
         hidden = CGDisplayHideCursor(screen.id) == .success
@@ -223,8 +251,13 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     private func interrupted(_ reason: DesktopHandoff.Failure) {
-        leave(restore: false)
+        leave()
         activationFailed(reason)
+    }
+
+    private func disconnect() {
+        if let emergencyStop { emergencyStop() }
+        else { session.disconnect() }
     }
 
     private func capture(_ overlay: ControlWindow) {
@@ -244,8 +277,17 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
         monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             guard let self, let window = self.window, window.isKeyWindow, NSApp.isActive,
                   self.stream != nil, event.window == nil || event.window === window else { return event }
-            let frames = self.stream?.handle(event, now: ProcessInfo.processInfo.systemUptime) ?? []
-            self.emit(frames)
+            if IsSecureEventInputEnabled() {
+                self.interrupted(.secureInput)
+                return event
+            }
+            if event.type == .keyDown {
+                let route = DesktopHandoff.route(.keyDown, code: Int64(event.keyCode),
+                    flags: CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue)), secure: false)
+                if route == .disconnect { self.disconnect(); return nil }
+                if route == .system { self.leave(); return event }
+            }
+            self.forward(event)
             return nil
         }
         guard monitor != nil else { return session.stop("无法接收本机输入，已结束控制") }
@@ -271,15 +313,17 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     func windowDidResignKey(_ notification: Notification) {
         // During activation the overlay can briefly lose key status. No
         // input is forwarded until both the window and app have focus.
-        if window != nil && stream != nil { leave(restore: false) }
+        if let window, window === (notification.object as? NSWindow), stream != nil { leave() }
     }
 
-    func leave(restore: Bool = true, notify: Bool = true, reposition: Bool = true) {
+    private func leave(notify: Bool = true, reposition: Bool = true) {
         guard let screen = entryScreen else { return }
         entryScreen = nil
         let wasControlling = stream != nil
         timer?.invalidate()
         timer = nil
+        moveTimer?.invalidate()
+        moveTimer = nil
         handoff?.stop()
         handoff = nil
         let overlay = window
@@ -299,11 +343,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
             hidden = false
         }
         overlay?.orderOut(nil)
-        if restore, NSApp.isActive, let previousApp {
-            if #available(macOS 14, *) { NSApp.yieldActivation(to: previousApp) }
-            previousApp.activate(options: [])
-        }
-        previousApp = nil
+        lease.release()
         if wasControlling && notify {
             changed(false)
             session.send(.leave)
@@ -312,6 +352,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
     }
 
     func stop() {
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: nil)
         running = false
         watcher?.stop()
         watcher = nil

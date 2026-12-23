@@ -6,6 +6,17 @@ import Carbon.HIToolbox
 @main
 struct DesktopHandoffTests {
     static func main() {
+        let a = DesktopCaptureLease(), b = DesktopCaptureLease()
+        precondition(!a.acquire(background: false, foreground: false))
+        precondition(a.acquire(background: true, foreground: false))
+        precondition(!b.acquire(background: true, foreground: true))
+        b.release() // teardown of the idle connection must not free a's lease
+        precondition(!b.acquire(background: false, foreground: true))
+        a.release()
+        precondition(b.acquire(background: false, foreground: true))
+        precondition(!a.acquire(background: true, foreground: false))
+        b.release()
+        print("PASS: only one foreground or background capture owns input across two sessions")
         func route(_ code: Int, _ flags: CGEventFlags = []) -> DesktopHandoff.Route {
             DesktopHandoff.route(.keyDown, code: Int64(code), flags: flags, secure: false)
         }
@@ -16,6 +27,9 @@ struct DesktopHandoffTests {
         precondition(DesktopHandoff.route(.tapDisabledByTimeout, code: 0, flags: [], secure: false) == .unavailable(.timeout))
         precondition(DesktopHandoff.route(.tapDisabledByUserInput, code: 0, flags: [], secure: false) == .unavailable(.disabled))
         precondition(DesktopHandoff.route(.keyDown, code: 0, flags: [], secure: true) == .unavailable(.secureInput))
+        for type: CGEventType in [.mouseMoved, .leftMouseDown, .leftMouseDragged, .scrollWheel, .keyUp, .flagsChanged] {
+            precondition(DesktopHandoff.route(type, code: 0, flags: [], secure: true) == .unavailable(.secureInput))
+        }
         print("PASS: Esc, emergency stop, system safety shortcuts, secure input and disabled handoff")
 
         let source = CGEventSource(stateID: .privateState)

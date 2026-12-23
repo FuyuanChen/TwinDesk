@@ -44,7 +44,9 @@ struct DesktopEdge {
     let side: DesktopSide
     private let shortApproachAfter: TimeInterval
     private var armed = false
-    private var previous: (display: CGDirectDisplayID, distance: CGFloat, time: TimeInterval)?
+    private typealias Sample = (display: CGDirectDisplayID, distance: CGFloat, time: TimeInterval)
+    private var previous: Sample?
+    private var earlier: Sample?
     private var dwell: (display: CGDirectDisplayID, since: TimeInterval)?
 
     init(side: DesktopSide, returnedAt: TimeInterval? = nil) {
@@ -56,19 +58,28 @@ struct DesktopEdge {
         guard buttons == 0, let screen = screens.first(where: { $0.contains(p) }) else {
             armed = false
             previous = nil
+            earlier = nil
             dwell = nil
             return nil
         }
         // minX and maxX - 1 are the two outermost cursor positions.
         let distance = side == .left ? p.x - screen.frame.minX : screen.frame.maxX - 1 - p.x
         let prior = previous
+        let start = earlier
+        earlier = prior
         previous = (screen.id, distance, now)
         // Returning warps the local cursor 13–14 points inside the edge.
         // Resist the immediate rebound, then accept short deliberate retries.
         // An application switch may delay the timer. The previous point
         // may be the last inner sample before the cursor reaches the edge.
         let wasInside = prior.map { $0.display == screen.id && $0.distance >= 6 } ?? false
-        if distance >= 32 || (now >= shortApproachAfter && (distance >= 6 || wasInside)) { armed = true }
+        // A real inward movement after the return warp distinguishes an
+        // immediate retry from the tail of the movement that just left B.
+        let deliberateRetry = prior.map {
+            $0.display == screen.id && $0.distance >= 6 && distance - $0.distance >= 6
+        } ?? false
+        if distance >= 32 || deliberateRetry ||
+            (now >= shortApproachAfter && (distance >= 6 || wasInside)) { armed = true }
         // A seam between local displays must never activate the receiver.
         guard armed, screen.isOuterEdge(p, side: side, in: screens) else {
             dwell = nil
@@ -76,9 +87,15 @@ struct DesktopEdge {
         }
         // A clear outward push can cross on the first sample at the edge.
         // A stale sample or a screen change must never count as a fast push.
-        let fast = prior.map {
-            $0.display == screen.id && now > $0.time && now - $0.time <= 0.020 &&
-            $0.distance - distance >= 8
+        // A quick sweep may land a few points inside the edge for one
+        // poll. Count both samples only if they form a continuous approach.
+        let fast = prior.map { last in
+            guard last.display == screen.id, now > last.time, now - last.time <= 0.020,
+                  last.distance > distance else { return false }
+            if last.distance - distance >= 8 { return true }
+            guard let start, start.display == screen.id, start.time < last.time,
+                  now - start.time <= 0.020, start.distance > last.distance else { return false }
+            return start.distance - distance >= 8
         } ?? false
         if !fast {
             if dwell?.display != screen.id { dwell = (screen.id, now) }
@@ -91,16 +108,23 @@ struct DesktopEdge {
 
 extension NSEvent.ModifierFlags {
     var desktopBits: UInt8 {
-        let supported: [Self] = [.shift, .control, .option, .command, .capsLock, .function]
-        return supported.enumerated().reduce(0) { bits, item in
-            contains(item.element) ? bits | (1 << item.offset) : bits
-        }
+        // This also runs on every move. Keep the wire bit order explicit
+        // without constructing a collection in the event callback.
+        var bits: UInt8 = 0
+        if contains(.shift) { bits |= 1 }
+        if contains(.control) { bits |= 2 }
+        if contains(.option) { bits |= 4 }
+        if contains(.command) { bits |= 8 }
+        if contains(.capsLock) { bits |= 16 }
+        if contains(.function) { bits |= 32 }
+        return bits
     }
 }
 
 // The active capture window supplies relative deltas. Retain fractional motion
 // and combine consecutive moves, flushing before clicks and keyboard events.
 struct DesktopStream {
+    static let moveInterval: TimeInterval = 0.004
     private let size: CGSize
     private let side: DesktopSide
     private let doubleClickInterval: TimeInterval
@@ -109,11 +133,13 @@ struct DesktopStream {
     private let entryTime: TimeInterval
     private var firstMotion = true
     private var returnOvershoot: CGFloat = 0
+    private var lastReturnPush: TimeInterval = -.infinity
     private var buttons = Set<UInt8>()
     private var click: (id: UInt8, x: CGFloat, y: CGFloat, time: TimeInterval, count: UInt8)?
     private var keyDownModifiers = [UInt16: UInt8]()
     private var modifiers: UInt8 = 0
     private var pending: Frame?
+    var movePending: Bool { pending != nil && !closed }
     private var last: Frame?
     private var lastSent: TimeInterval = -.infinity
     private var scrollX: CGFloat = 0
@@ -159,12 +185,16 @@ struct DesktopStream {
         firstMotion = false
         let nextX = x + dx
         let beyondReturnEdge = side == .left ? nextX - (size.width - 1) : -nextX
-        if initial && beyondReturnEdge > 12 { return [] }
+        if initial && buttons.isEmpty && beyondReturnEdge > 12 { return [] }
         x = min(size.width - 1, max(0, nextX))
         y = min(size.height - 1, max(0, y + dy))
         // Store pressure past the edge separately. Inward motion must
         // immediately move the pointer, even after pressing against the edge.
         if beyondReturnEdge > 0 && buttons.isEmpty && now - entryTime >= 0.060 && !initial {
+            // Old pressure from reaching a menu or scroll bar must not turn a
+            // later one-point nudge into a return to the controlling display.
+            if now - lastReturnPush > 0.20 || now < lastReturnPush { returnOvershoot = 0 }
+            lastReturnPush = now
             returnOvershoot += beyondReturnEdge
         } else if dx != 0 || !buttons.isEmpty {
             returnOvershoot = 0
@@ -174,14 +204,19 @@ struct DesktopStream {
             return [.leave]
         }
         pending = position
-        return now >= lastSent + 0.004 ? flush(now: now) : []
+        return now >= lastSent + Self.moveInterval ? flush(now: now) : []
     }
 
     mutating func handle(_ e: NSEvent, now: TimeInterval) -> [Frame] {
         guard !closed else { return [] }
         switch e.type {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
-            return move(dx: e.deltaX, dy: e.deltaY, now: now)
+            let flags = e.modifierFlags.desktopBits
+            if flags == modifiers { return move(dx: e.deltaX, dy: e.deltaY, now: now) }
+            var frames = flush(now: now)
+            syncModifiers(flags, into: &frames)
+            frames += move(dx: e.deltaX, dy: e.deltaY, now: now)
+            return frames
         case .keyDown where e.keyCode == 53:
             closed = true
             return [.leave]
@@ -195,6 +230,9 @@ struct DesktopStream {
             let id = UInt8(e.buttonNumber)
             let down = [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(e.type)
             guard down ? buttons.insert(id).inserted : buttons.remove(id) != nil else { break }
+            // Mouse events can be the first indication of a missed modifier
+            // transition. Flush older moves before changing their flags.
+            syncModifiers(e.modifierFlags.desktopBits, into: &frames)
             returnOvershoot = 0
             // A's pointer is stationary. Compare B's coordinates so a quick
             // click in a different target does not become a double click.
@@ -209,6 +247,7 @@ struct DesktopStream {
             if down { click = (id, x, y, now, count) }
             frames.append(.desktop(.button(id, down, count)))
         case .scrollWheel:
+            syncModifiers(e.modifierFlags.desktopBits, into: &frames)
             let scale: CGFloat = e.hasPreciseScrollingDeltas ? 1 : 12
             scrollX += e.scrollingDeltaX * scale
             scrollY += e.scrollingDeltaY * scale

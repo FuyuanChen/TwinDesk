@@ -84,5 +84,23 @@ struct DesktopOutputTests {
             precondition(events.map(\.flags) == [flags, flags, flags, []])
         }
         print("PASS: synthetic Control-Tab and Command-Tab event order and release in memory")
+
+        // A cable pull can interrupt several overlapping presses, including
+        // ordinary keys that were already held when the chord started.
+        events.removeAll()
+        precondition(output.apply(.key(0, true, false, 0)))
+        precondition(output.apply(.modifiers(15)))
+        precondition(output.apply(.key(48, true, false, 15)))
+        for button in UInt8(0)...2 { precondition(output.apply(.button(button, true, 1))) }
+        events.removeAll()
+        output.releaseAll()
+        output.releaseAll()
+        let released = events.filter { $0.type == .keyUp }.map { $0.getIntegerValueField(.keyboardEventKeycode) }
+        precondition(released.sorted() == [0, 48] && events.count == 9)
+        precondition(events.filter { $0.type == .flagsChanged }.count == 4 && events.last?.flags == [])
+        for type in up { precondition(events.filter { $0.type == type }.count == 1) }
+        precondition(output.apply(.move(99, 123)) && events.last?.flags == [])
+        precondition(events.last?.type == .mouseMoved)
+        print("PASS: disconnect releases overlapping chords and all three mouse buttons once")
     }
 }

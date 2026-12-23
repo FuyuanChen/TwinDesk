@@ -1,6 +1,23 @@
 import AppKit
 import Carbon.HIToolbox
 
+/// One owner for the process's keyboard and pointer, including the interval
+/// between requesting a foreground window and receiving its first event.
+/// Both capture modes acquire and release on the main run loop.
+final class DesktopCaptureLease {
+    private static weak var owner: DesktopCaptureLease?
+
+    func acquire(background: Bool, foreground: Bool) -> Bool {
+        guard Thread.isMainThread, Self.owner == nil, background || foreground else { return false }
+        Self.owner = self
+        return true
+    }
+
+    func release() {
+        if Self.owner === self { Self.owner = nil }
+    }
+}
+
 /// One active handoff, created only after A opts in, B approves and A crosses
 /// the edge. It owns no input history. Returning to A invalidates the port.
 final class DesktopHandoff {
@@ -24,7 +41,7 @@ final class DesktopHandoff {
             case .filter: return "A 无法接管完整的键鼠输入。请检查辅助功能授权，必要时重新打开应用。"
             case .timeout: return "A 的键鼠响应超时，已交还本机。请将指针向内移动一小段再试。"
             case .disabled: return "系统已暂停键鼠转发，控制权在 A。请确认系统状态后重新移向边缘。"
-            case .foreground: return "未能激活控制窗口。请在 A 开启「后台与快捷键」，或点「立即控制 Mac B」。"
+            case .foreground: return "未能激活控制窗口。请让 TwinDesk 保持在前台后重试，或开启「后台与快捷键」。"
             }
         }
     }
@@ -114,7 +131,7 @@ final class DesktopHandoff {
     private func receive(_ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         guard port != nil else { return Unmanaged.passUnretained(event) }
         let code = type == .keyDown ? event.getIntegerValueField(.keyboardEventKeycode) : 0
-        let secure = (type == .keyDown || type == .keyUp || type == .flagsChanged) && IsSecureEventInputEnabled()
+        let secure = IsSecureEventInputEnabled()
         let route = Self.route(type, code: code, flags: event.flags, secure: secure)
         switch route {
         case .forward:

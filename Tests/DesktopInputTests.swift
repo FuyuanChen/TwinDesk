@@ -15,7 +15,9 @@ struct DesktopInputTests {
         motion()
         highRateMotion(.right)
         highRateMotion(.left)
+        staleReturnPressure()
         keyboard()
+        pointerModifiers()
         print("PASS: desktop protocol, edge switching, input ordering, shortcuts and return")
     }
 
@@ -96,6 +98,21 @@ struct DesktopInputTests {
         precondition(hit(border, 13 + 2*tick) && !hit(border, 13 + 3*tick))
         let opposite = size.width - 1 - border
         precondition(!hit(opposite, 14) && !hit(opposite, 15))
+
+        // A sweep split across two polls still reaches the target immediately.
+        precondition(!hit(border + 12 * inward, 16))
+        precondition(!hit(border + 2 * inward, 16 + tick))
+        precondition(hit(border, 16 + 2 * tick))
+        // Waiting at the penultimate position or turning around requires dwell.
+        precondition(!hit(border + 12 * inward, 17))
+        precondition(!hit(border + 2 * inward, 18) && !hit(border, 18 + tick))
+        precondition(hit(border, 18 + 3 * tick))
+        edge = DesktopEdge(side: side, returnedAt: 19)
+        precondition(!hit(restored.x, 19.001) && !hit(restored.x + 7 * inward, 19.04))
+        precondition(hit(border, 19.04 + tick))
+        edge = DesktopEdge(side: side, returnedAt: 20)
+        precondition(!hit(restored.x, 20.001) && !hit(restored.x + inward, 20.04))
+        precondition(!hit(border, 20.04 + tick) && !hit(border, 20.3))
     }
 
     static func backgroundReentry() {
@@ -207,8 +224,8 @@ struct DesktopInputTests {
         print("PASS: B on the left, unmodified deltas, right return, drag and entry protection")
     }
 
-    static func mouse(_ type: NSEvent.EventType) -> NSEvent {
-        NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+    static func mouse(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
                            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
     }
     static func motion() {
@@ -269,6 +286,21 @@ struct DesktopInputTests {
         }
     }
 
+    static func staleReturnPressure() {
+        for side in [DesktopSide.left, .right] {
+            let sign: CGFloat = side == .right ? -1 : 1
+            var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0, side: side)
+            _ = stream.begin([])
+            _ = stream.move(dx: 0, dy: 1, now: 0.1)
+            _ = stream.move(dx: sign * 31, dy: 0, now: 0.2)
+            precondition(!stream.closed)
+            _ = stream.move(dx: sign, dy: 0, now: 1.2)
+            precondition(!stream.closed)
+            precondition(stream.move(dx: sign * 11, dy: 0, now: 1.25) == [.leave])
+        }
+        print("PASS: old pressure at the return edge expires on both sides")
+    }
+
     static func keyboard() {
         var s = DesktopStream(size: size, verticalFraction: 0, now: 3)
         func key(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeatKey: Bool = false) -> [Frame] {
@@ -315,5 +347,42 @@ struct DesktopInputTests {
         precondition(key(.flagsChanged, 55) == [.desktop(.key(48, false, false, 8)), .desktop(.modifiers(0))])
         precondition(key(.keyDown, 53) == [.leave])
         precondition(key(.keyDown, 0).isEmpty)
+    }
+
+    static func pointerModifiers() {
+        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
+        _ = s.begin([])
+        // No flagsChanged before Command-click. A subsequent drag near the
+        // entry edge must follow the held button even on the first delta.
+        precondition(s.handle(mouse(.leftMouseDown, .command), now: 0.01) == [
+            .desktop(.modifiers(8)), .desktop(.button(0, true, 1))])
+        precondition(s.move(dx: -150, dy: 90, now: 0.02) == [.desktop(.move(0, 540))])
+        precondition(s.handle(mouse(.leftMouseUp), now: 0.03) == [
+            .desktop(.modifiers(0)), .desktop(.button(0, false, 1))])
+
+        // No Command key-up. A pending move belongs to the old chord. The
+        // next click must be sent after both stale keys have been released.
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                 windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 8)!
+        _ = s.handle(key, now: 1)
+        _ = s.move(dx: 10, dy: 0, now: 1.02)
+        precondition(s.move(dx: 2, dy: 0, now: 1.021).isEmpty)
+        precondition(s.handle(mouse(.leftMouseDown), now: 1.022) == [
+            .desktop(.move(12, 540)), .desktop(.key(8, false, false, 8)), .desktop(.modifiers(0)),
+            .desktop(.button(0, true, 1))])
+        _ = s.handle(mouse(.leftMouseUp), now: 1.03)
+
+        let source = CGEventSource(stateID: .privateState)
+        let scroll = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1,
+                             wheel1: 12, wheel2: 0, wheel3: 0)!
+        scroll.flags = .maskControl
+        precondition(s.handle(NSEvent(cgEvent: scroll)!, now: 2).first == .desktop(.modifiers(2)))
+        let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: .zero,
+                           mouseButton: .left)!
+        move.flags = []
+        move.setIntegerValueField(.mouseEventDeltaX, value: 4)
+        precondition(s.handle(NSEvent(cgEvent: move)!, now: 2.01) == [
+            .desktop(.modifiers(0)), .desktop(.move(16, 540))])
+        print("PASS: first drag, Command-click, wheel and movement recover missed modifier changes")
     }
 }
