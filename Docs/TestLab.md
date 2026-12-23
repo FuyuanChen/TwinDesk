@@ -1,0 +1,80 @@
+# TwinDesk 单机测试
+
+在 macOS 13 或更高版本、已安装 Xcode 命令行工具的 Mac 上，从项目根目录运行。测试依赖系统 Python 3 和 Swift 编译器，不需要下载 Python 包、登录开发者账号、连接第二台 Mac、授权辅助功能或输入监控。
+
+| 目的 | 命令 | 额外覆盖 |
+| --- | --- | --- |
+| 检查本地修改 | `bash test-lab.sh quick` | 基础脚本、模拟设备和 1,000 轮内存往返 |
+| 合并前回归 | `bash test-lab.sh standard` | 基础、回环、12,000 轮模拟往返、六项双进程故障、可用的窗口命中测试 |
+| 持续观察 | `bash test-lab.sh endurance --minutes 30` | 标准范围、60,000 轮模拟往返以及一段 30 分钟的持续连接 |
+| 过夜耐久 | `caffeinate -i bash test-lab.sh endurance --minutes 480 --window auto` | 运行期间阻止空闲睡眠，八小时持续回环，不要求屏幕常亮 |
+| 无图形桌面或不想出现测试窗 | `bash test-lab.sh standard --window off` | 此窗口项目记为跳过 |
+| 要求检查窗口 | `bash test-lab.sh standard --window on` | 无可用图形会话或测不到窗口时视为失败 |
+
+默认运行标准组。`--window auto` 在标准和耐久模式检测当前用户的 Aqua 图形会话。窗口测试可短暂显示透明命中区域，不发送点击、不移动真实光标。锁屏时自动模式仍检查原生按钮和菜单，单独跳过窗口命中。指定 `--window on` 要求屏幕已解锁，无法命中时会失败。`--minutes` 只控制持续回环时长，范围 1 至 1,440，默认 30。`--timeout` 控制每组最长秒数，默认 300，持续回环单独加上设定的耐久时间。超时会终止该组的进程树并保留其余项目的结果。
+
+三个模式均会运行适用于相应版本的附加组。Fleet 在一台 Mac 上模拟 A 和两台接收机，通过本地回环分别验证 20、200、1,000 次交替操作，含快速模式在内都要允许本地端口绑定。Network 在标准和耐久模式增加多设备重连及不同链路的独立性检查。旧版缺少某项能力时可单独跳过。
+
+## 补充检查
+
+| 命令 | 范围 |
+| --- | --- |
+| `bash Tools/check-runtime.sh` | 分开用 AddressSanitizer 和 ThreadSanitizer 运行三端回环及内存输入测试。 |
+| `bash Tools/check-coverage.sh build/test-lab/coverage --controls` | 用命令行 LLVM 合并测试覆盖率并生成 HTML 和 JSON。`--controls` 包含原生菜单和按钮，`--window` 另测解锁后的窗口命中。 |
+| `bash Tools/check-sandbox.sh` | 对单独的网络测试端作临时签名，启用 App Sandbox 和网络收发权限，再运行本机双链路。没有启动完整应用或安装系统输入过滤器。 |
+| `bash Tools/check-release.sh dist/TwinDesk.zip build/acceptance/baseline/dist/TwinDesk.zip` | 解压并校验当前包结构、版本、架构、签名。第二个路径可选，提供时还会对比两个版本的签名要求。 |
+| `mkdir -p build/screens && LAB_FLEET_PREVIEWS="$PWD/build/screens" bash Tests/Fleet/run.sh quick` | 从实际 AppKit 视图导出离屏界面示例，不导出任何含配对码的界面。 |
+
+覆盖率统计包含在测试二进制中的 Swift 代码，排除应用启动入口 `App.swift`、测试文件和测试编译条件未启用的生产分支。覆盖率无法证明系统级事件拦截与辅助功能授权可用。原始 LLVM 报告可能包含本机路径，适合本地阅读。
+
+## 基线对照
+
+以未改动的 0.3.4 快照为例。快照需要包含 `Sources/`、`Resources/`、`Tests/` 和 `test.sh`。只对可信的本地副本运行，下列命令会执行该副本中的测试代码。
+
+```bash
+mkdir -p build/acceptance/baseline
+git archive 990ef8c | tar -x -C build/acceptance/baseline
+bash test-lab.sh standard --source build/acceptance/baseline \
+  --seed 34042026 --output build/acceptance/results/lab-034
+bash test-lab.sh standard --seed 34042026 --output build/acceptance/results/lab-current
+```
+
+每次复制被测版本的代码和原有测试到独立临时目录，在副本中叠加当前的 `Tests/Lab` 和 `Tests/*/run.sh` 所在目录。版本取自副本的 Info.plist。报告还记录 Swift 源码摘要和压力测试种子。相同种子可以复现模拟轨迹，系统调度、随机端口和回环耗时会变动。原有测试会随版本变化，对比时应优先核对共用测试的结果。
+
+## 覆盖和限制
+
+- 快速模式执行 `bash test.sh`。标准和耐久模式执行包含这些用例的 `bash test.sh --loopback`，WindowServer 命中组单独执行 `bash test.sh --window-hit-test`。基础组遇到断言失败会提前退出，详情只列出已经通过的检查。
+- 两个独立进程运行相同的 `Tests/Lab/ProcessPeer.swift`，分别充当 A 和 B。测试编译使用 `LAB_TESTING` 和 lo0，经过真实 UDP 发现、本机 TCP/TLS 和应用会话，临时配对码从匿名管道传入。没有应用入口、全局键鼠监听或真实钥匙串存取。B 用内存回调接收构造出的 Quartz 事件。
+- 暂停 B 约 300 毫秒，在等待期间发送六轮动作，恢复后验证事件顺序。分别强停 A 或 B，在存活端等待连接关闭。暂停 A 的心跳，检查 B 主动超时。让 B 主线程阻塞 5.5 秒，确认超时后不会处理早已排队的返回事件。最后让 A 在同一主队列回调里连续发送 512 次移动，检查积压保护是否关闭会话。
+- 断开时由夹具主动调用 B 的 `DesktopOutput.releaseAll()` 两次，核对修饰键、普通键和鼠标按钮各释放一次。强停 B 只能验证 A 感知连接关闭。此过程不验证真实桌面是否复位，也不假设系统会代替被强制终止的程序执行清理。
+- 耐久阶段每轮将按键、按下鼠标和返回通过 A 发往 B，收到 B 完整释放的反馈后再发下一轮。此阶段使用同一对进程和同一条回环会话。随机多屏轨迹属于另一个内存压力测试组。
+- 耐久报告列出总轮次、每个完整分钟轮次的最小值和最大值、单轮最长耗时、超过 100 毫秒的轮数以及两端测试进程各自的峰值驻留内存。单轮耗时包含进程间通信、回环及内存事件验证，不含轮间 50 毫秒间隔。RSS 由两个测试进程分别查询，不能替代完整应用的内存测量。耐久循环仅累计指标，每分钟提供进度，不保存逐个按键或逐轮样本。双端消息等待上限 10 秒，应用的心跳检查仍照常运行。
+- `loopback_p50`、`loopback_p95` 统计原有用例 60 个移动样本从发送到解码的时间，没有性能门槛。`fault_to_exit` 计时包含故障施加和进程退出。两者都不能用于宣传 USB 或屏幕延迟。
+- 真实 USB 插拔、macOS 权限、签名升级、F3 与系统快捷键、后台长时间驻留和外屏手感仍须按 [README 双机实测清单](../README.md#验证) 人工验收。
+
+## 报告与持续集成
+
+默认写入 `build/test-lab/<运行时间>/report.html` 和同目录的 `report.json`。指定 `--output` 会覆盖该目录中同名报告。HTML 无外部依赖，JSON 的 `results` 逐组列出状态、用时、退出码、已通过的断言标签和指标。每组保留前 100 条通过标签，`checks_total` 记录标签总数。通过记录的条数不等同于独立测试个数。
+
+| 状态 | 解释 |
+| --- | --- |
+| PASS | 运行的组通过 |
+| FAIL | 编译、断言、进程或环境失败 |
+| TIMEOUT | 该组超时 |
+| SKIP | 模式未启用、缺少图形会话、没有匹配的真机适配器或依赖未构建 |
+| UNVERIFIED | 需真机人工核验，本工具不能得出结论 |
+
+只要出现失败或超时，整体退出 1。参数有误退出 2。全部跳过退出 77。其余已执行项目通过时退出 0。GitHub Actions 在主分支推送和拉取请求时执行标准组，手动运行可选 30 分钟耐久模式。CI 任务限制为 55 分钟，显式跳过窗口命中，并上传报告，保留 14 天。过夜测试请在本机运行。
+
+运行 `/usr/bin/python3 -B Tools/TestLab/runner_test.py` 可独立验证报告转义、脱敏、跳过、超时和失败退出，不需要 Swift 或本机网络。
+
+## 新增测试组
+
+创建 `Tests/<组名>/run.sh`。运行器用 Bash 调用，当前目录为被测副本根目录，首个参数为 `quick`、`standard` 或 `endurance`。临时文件使用 `LAB_TMPDIR`，Swift 模块缓存使用 `LAB_MODULE_CACHE`。随机种子和耐久分钟数分别由 `LAB_SEED`、`LAB_MINUTES` 提供。子进程应在同一进程组运行，避免退出后留下后台进程。
+
+```text
+PASS: checked handoff order
+METRIC completed_rounds 12000 traces
+```
+
+成功退出 0，整组不适用时输出 `SKIP: 缘由` 并退出 77，失败输出 `FAIL: 简短原因` 并退出 1。指标按名称、数值和单位分列。输出只能包含固定测试标签、合成数据的编号或统计值。禁止输出配对码、密钥、设备标识、用户路径、键入内容或剪贴板。报告不收录原始进程日志。
