@@ -38,7 +38,7 @@ class RunnerTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        args = SimpleNamespace(profile="quick", seed=1, timeout=1, minutes=1)
+        args = SimpleNamespace(profile="quick", seed=1, timeout=1, minutes=1, no_force=False)
         self.runlab = Run(args, self.root, self.root)
         quiet = redirect_stdout(io.StringIO())
         quiet.__enter__()

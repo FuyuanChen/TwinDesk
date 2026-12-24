@@ -10,8 +10,8 @@
  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
  <key>CFBundleName</key><string>TwinDesk Lab</string>
  <key>CFBundlePackageType</key><string>APPL</string>
- <key>CFBundleShortVersionString</key><string>1.1.4</string>
- <key>CFBundleVersion</key><string>26</string>
+ <key>CFBundleShortVersionString</key><string>1.1.5</string>
+ <key>CFBundleVersion</key><string>27</string>
  <key>LSMinimumSystemVersion</key><string>13.0</string>
  <key>NSHighResolutionCapable</key><true/>
  <key>NSLocalNetworkUsageDescription</key><string>仅在直连的 USB 网络接口上发现另一台 Mac，用 6 位数字配对，经双方确认后共享键盘和鼠标。</string>
