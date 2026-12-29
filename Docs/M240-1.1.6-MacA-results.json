@@ -1,0 +1,930 @@
+{
+  "date": "2026-12-29",
+  "release": {
+    "branch": "experimental-1.1.0-m240b",
+    "source_commit": "a0a9d5416fa661f59a12df145f507a8c0dfa7f00",
+    "version": "1.1.6",
+    "build": 28,
+    "previous": "1.1.5 (27)",
+    "bundle_id": "local.twindesk.windowlab",
+    "sha256": "c3c4229eb15acfc58bcb5e248f524ca23c05511a30b8d4dae68f0b8a286d295b",
+    "architectures": [
+      "arm64",
+      "x86_64"
+    ],
+    "original_signature": true,
+    "designated_requirements_match_115": true,
+    "signed_package_check": "真机验证通过",
+    "installed_binary_matches_extracted": true,
+    "backup_verified": true,
+    "re_signed": false,
+    "started_normally": true,
+    "initial_keychain_wait": true,
+    "user_confirmed": true
+  },
+  "environment": {
+    "a": "MacBook Pro / Mac16,8 / Apple M4 Pro / 24 GiB",
+    "macos": "26.6.2 (25G83)",
+    "swift": "6.3.3",
+    "mouse": "LOGI M240 B (Bluetooth)",
+    "displays_pixels": [
+      [
+        3024,
+        1964
+      ],
+      [
+        3840,
+        2160
+      ]
+    ],
+    "b": "1.1.5 (user supplied, not inspected)",
+    "b_side": "left",
+    "b_changed": false,
+    "transport": "USB-C direct",
+    "connection": "真机验证通过",
+    "background_shortcuts": true,
+    "preferences_equal": true,
+    "experimental": true,
+    "adaptive_pointer": "default on",
+    "adaptive_wheel": "default on",
+    "speed": "default normal",
+    "direction": "inherits system"
+  },
+  "physical_wheel": {
+    "user_feedback": [
+      "双机连接后反馈滚轮手感明显改善，当前体验已满足需求。"
+    ],
+    "user_confirmed_connected": true,
+    "subjective_improvement": true,
+    "chosen_mode": "normal as a starting point, not a measured match",
+    "scores_out_of_10": {
+      "a": null,
+      "b": null
+    },
+    "quantitative_status": "尚未验证",
+    "tool": "Tools/TestLab/MacA/WheelCheck.html",
+    "browser": null,
+    "scale": null,
+    "reason": "Local file UI unavailable to browser tooling. No B automation. User stopped after qualitative evaluation, no validated distance series supplied.",
+    "measurement_fields": {
+      "median_css_px": null,
+      "valid_rounds": null,
+      "individual_css_px": null,
+      "mad_css_px": null,
+      "direction": null,
+      "wheel_events": null,
+      "delta_mode": null,
+      "duration_ms": null,
+      "tail_css_px": null,
+      "b_over_a": null,
+      "absolute_relative_error_pct": null
+    },
+    "scenarios": {
+      "one_slow": {
+        "closest": null,
+        "measurements": {
+          "a_native": null,
+          "b_legacy": null,
+          "b_slow": null,
+          "b_normal": null,
+          "b_fast": null,
+          "b_normal_repeat": null
+        }
+      },
+      "five_normal": {
+        "closest": null,
+        "measurements": {
+          "a_native": null,
+          "b_legacy": null,
+          "b_slow": null,
+          "b_normal": null,
+          "b_fast": null,
+          "b_normal_repeat": null
+        }
+      },
+      "ten_fast": {
+        "closest": null,
+        "measurements": {
+          "a_native": null,
+          "b_legacy": null,
+          "b_slow": null,
+          "b_normal": null,
+          "b_fast": null,
+          "b_normal_repeat": null
+        }
+      },
+      "sustained": {
+        "closest": null,
+        "measurements": {
+          "a_native": null,
+          "b_legacy": null,
+          "b_slow": null,
+          "b_normal": null,
+          "b_fast": null,
+          "b_normal_repeat": null
+        }
+      },
+      "fast_stop": {
+        "closest": null,
+        "measurements": {
+          "a_native": null,
+          "b_legacy": null,
+          "b_slow": null,
+          "b_normal": null,
+          "b_fast": null,
+          "b_normal_repeat": null
+        }
+      },
+      "reverse_one": {
+        "closest": null,
+        "measurements": {
+          "a_native": null,
+          "b_legacy": null,
+          "b_slow": null,
+          "b_normal": null,
+          "b_fast": null,
+          "b_normal_repeat": null
+        }
+      }
+    },
+    "gain_ten_over_ten_singles": {
+      "a_native": null,
+      "b_legacy": null,
+      "b_slow": null,
+      "b_normal": null,
+      "b_fast": null,
+      "b_normal_repeat": null
+    },
+    "reference_thresholds_pct": [
+      10,
+      20
+    ]
+  },
+  "local_observation": {
+    "status": "真机验证通过",
+    "method": "Read-only A-side filter intervals. Local indicators only. No B acknowledgements, HID raw data or keyboard content.",
+    "monitor": {
+      "t": 300.001,
+      "kind": "end",
+      "complete_filter_intervals": 6,
+      "distinct_workers": 1,
+      "polls": 20565,
+      "unavailable": 0,
+      "unfinished": false,
+      "worst_poll_ms": 68.9
+    },
+    "closed_intervals": 6,
+    "open_events": 6,
+    "anchored": 6,
+    "two_way_success_count": null,
+    "attempts": null,
+    "success_rate": null,
+    "cursor_samples": 2363,
+    "cursor_max_drift_pt": 0.0,
+    "cursor_gaps": 0,
+    "panel_seen_intervals": 0,
+    "foreground_app_change_intervals": 0,
+    "foreground_window_change_intervals": 0,
+    "window_samples": 328,
+    "single_hid_client_samples": 328,
+    "inactive_hid_clients_histogram": {
+      "2": 134
+    },
+    "exclusive_state": "consistent with exclusive mode; no direct grant/IOHID state read",
+    "unchanged_worker_intervals": 6,
+    "total_filter_seconds": 34.3801,
+    "per_interval": [
+      {
+        "filter_ms": 5702.1,
+        "samples": 392,
+        "gaps": 0,
+        "drift_pt": 0.0,
+        "anchored": true,
+        "ordinary_panel": false,
+        "one_client": 54,
+        "window_sampled": 54,
+        "same_workers": true,
+        "front_app_changed": false,
+        "front_window_changed": false
+      },
+      {
+        "filter_ms": 3231.5,
+        "samples": 223,
+        "gaps": 0,
+        "drift_pt": 0.0,
+        "anchored": true,
+        "ordinary_panel": false,
+        "one_client": 31,
+        "window_sampled": 31,
+        "same_workers": true,
+        "front_app_changed": false,
+        "front_window_changed": false
+      },
+      {
+        "filter_ms": 13358.5,
+        "samples": 917,
+        "gaps": 0,
+        "drift_pt": 0.0,
+        "anchored": true,
+        "ordinary_panel": false,
+        "one_client": 127,
+        "window_sampled": 127,
+        "same_workers": true,
+        "front_app_changed": false,
+        "front_window_changed": false
+      },
+      {
+        "filter_ms": 1912.9,
+        "samples": 131,
+        "gaps": 0,
+        "drift_pt": 0.0,
+        "anchored": true,
+        "ordinary_panel": false,
+        "one_client": 19,
+        "window_sampled": 19,
+        "same_workers": true,
+        "front_app_changed": false,
+        "front_window_changed": false
+      },
+      {
+        "filter_ms": 7420.7,
+        "samples": 511,
+        "gaps": 0,
+        "drift_pt": 0.0,
+        "anchored": true,
+        "ordinary_panel": false,
+        "one_client": 71,
+        "window_sampled": 71,
+        "same_workers": true,
+        "front_app_changed": false,
+        "front_window_changed": false
+      },
+      {
+        "filter_ms": 2754.4,
+        "samples": 189,
+        "gaps": 0,
+        "drift_pt": 0.0,
+        "anchored": true,
+        "ordinary_panel": false,
+        "one_client": 26,
+        "window_sampled": 26,
+        "same_workers": true,
+        "front_app_changed": false,
+        "front_window_changed": false
+      }
+    ],
+    "left_edge_to_filter_ms": [
+      29.4,
+      10.1,
+      8.9,
+      0.0,
+      8.4,
+      0.0
+    ],
+    "observed_edge_delays_ms": {
+      "n": 6,
+      "min": 0.0,
+      "median": 8.65,
+      "p95": 29.4,
+      "max": 29.4
+    },
+    "edges_without_observed_filter": 0,
+    "peer_display_latency_ms": null,
+    "verified_50_round_trips": false,
+    "screen_count": 2,
+    "observed_app_exit": false
+  },
+  "process": {
+    "method": "ps moving avg percent and RSS every 2s, shared memory may count twice; no validated high-speed wheel phase",
+    "steady_child_counts": {
+      "1": 150
+    },
+    "changes": 0,
+    "missing": 0,
+    "over_observation": {
+      "app": {
+        "cpu_pct": {
+          "n": 150,
+          "min": 0.4,
+          "median": 0.7,
+          "p95": 2.3,
+          "max": 7.4
+        },
+        "rss_mib": {
+          "n": 150,
+          "min": 78.62,
+          "median": 82.08,
+          "p95": 93.89,
+          "max": 94.73
+        }
+      },
+      "workers": {
+        "cpu_pct": {
+          "n": 150,
+          "min": 0.0,
+          "median": 0.0,
+          "p95": 0.6,
+          "max": 3.5
+        },
+        "rss_mib": {
+          "n": 150,
+          "min": 10.17,
+          "median": 10.38,
+          "p95": 11.84,
+          "max": 12.11
+        }
+      }
+    },
+    "first_20s_before_observed_handoff": {
+      "app": {
+        "cpu_pct": {
+          "n": 10,
+          "min": 0.7,
+          "median": 0.9,
+          "p95": 1.4,
+          "max": 1.4
+        },
+        "rss_mib": {
+          "n": 10,
+          "min": 86.34,
+          "median": 88.655,
+          "p95": 90.97,
+          "max": 90.97
+        }
+      },
+      "workers": {
+        "cpu_pct": {
+          "n": 10,
+          "min": 0.0,
+          "median": 0.0,
+          "p95": 0.6,
+          "max": 0.6
+        },
+        "rss_mib": {
+          "n": 10,
+          "min": 10.17,
+          "median": 10.24,
+          "p95": 10.41,
+          "max": 10.41
+        }
+      }
+    },
+    "additional_cpu": {
+      "method": "CPU time differences per ~0.5 s, coarse 10 ms quantization. Samples by filter state at interval endpoints, unrelated to wheel phase.",
+      "samples": 499,
+      "by_state": {
+        "active": {
+          "main_pct": {
+            "n": 48,
+            "min": 0.0,
+            "median": 2.01,
+            "p95": 4.0,
+            "max": 4.22
+          },
+          "worker_pct": {
+            "n": 48,
+            "min": 0.0,
+            "median": 0.0,
+            "p95": 2.04,
+            "max": 2.13
+          }
+        },
+        "inactive": {
+          "main_pct": {
+            "n": 443,
+            "min": 0.0,
+            "median": 0.0,
+            "p95": 2.13,
+            "max": 4.34
+          },
+          "worker_pct": {
+            "n": 443,
+            "min": 0.0,
+            "median": 0.0,
+            "p95": 2.0,
+            "max": 2.19
+          }
+        },
+        "transition": {
+          "main_pct": {
+            "n": 8,
+            "min": 5.5,
+            "median": 7.9,
+            "p95": 11.92,
+            "max": 11.92
+          },
+          "worker_pct": {
+            "n": 8,
+            "min": 0.0,
+            "median": 1.99,
+            "p95": 4.05,
+            "max": 4.05
+          }
+        }
+      },
+      "mode_method": "Preferences sampled about every 3 seconds for about 250 seconds. Counts represent half-second intervals labeled with the most recent setting, not scroll events or a direct check of the active stream.",
+      "intervals_by_last_observed_preference": {
+        "normal": 499
+      }
+    },
+    "idle_cpu_pct": null,
+    "fast_scroll_cpu_peak_pct": null,
+    "dropped_wheel_reports": null,
+    "duplicated_wheel_reports": null,
+    "queue_delay_ms": null
+  },
+  "automated": {
+    "standard": {
+      "status": "测试失败",
+      "environment": "环境限制",
+      "command": "bash test-lab.sh standard --no-force --window off",
+      "summary": {
+        "PASS": 3,
+        "FAIL": 4,
+        "TIMEOUT": 0,
+        "SKIP": 6,
+        "UNVERIFIED": 6
+      },
+      "seconds": 71.887,
+      "command_exit": 1,
+      "suites": [
+        {
+          "id": "existing",
+          "status": "FAIL",
+          "exit_code": 137
+        },
+        {
+          "id": "window",
+          "status": "SKIP",
+          "exit_code": null
+        },
+        {
+          "id": "suite.Fleet",
+          "status": "FAIL",
+          "exit_code": 137
+        },
+        {
+          "id": "suite.Network",
+          "status": "FAIL",
+          "exit_code": 137
+        },
+        {
+          "id": "suite.Stress",
+          "status": "FAIL",
+          "exit_code": 137
+        },
+        {
+          "id": "fixture",
+          "status": "PASS",
+          "exit_code": 0
+        },
+        {
+          "id": "stall",
+          "status": "SKIP",
+          "exit_code": null
+        },
+        {
+          "id": "kill-a",
+          "status": "SKIP",
+          "exit_code": null
+        },
+        {
+          "id": "kill-b",
+          "status": "SKIP",
+          "exit_code": null
+        },
+        {
+          "id": "silent-a",
+          "status": "SKIP",
+          "exit_code": null
+        },
+        {
+          "id": "expired",
+          "status": "PASS",
+          "exit_code": 0
+        },
+        {
+          "id": "backlog",
+          "status": "PASS",
+          "exit_code": 0
+        },
+        {
+          "id": "soak",
+          "status": "SKIP",
+          "exit_code": null
+        },
+        {
+          "id": "manual.usb",
+          "status": "UNVERIFIED",
+          "exit_code": null
+        },
+        {
+          "id": "manual.fleet",
+          "status": "UNVERIFIED",
+          "exit_code": null
+        },
+        {
+          "id": "manual.login",
+          "status": "UNVERIFIED",
+          "exit_code": null
+        },
+        {
+          "id": "manual.input",
+          "status": "UNVERIFIED",
+          "exit_code": null
+        },
+        {
+          "id": "manual.displays",
+          "status": "UNVERIFIED",
+          "exit_code": null
+        },
+        {
+          "id": "manual.keychain",
+          "status": "UNVERIFIED",
+          "exit_code": null
+        }
+      ]
+    },
+    "individual": {
+      "status": "环境限制",
+      "compile_pass": true,
+      "exits": {
+        "M240WheelTests": 137,
+        "M240MotionTests": 137,
+        "M240TravelTests": 137,
+        "DesktopInputTests": 137,
+        "CaptureHandoffTests": 137,
+        "M240LinkTests": 137,
+        "M240MenuTests": 137
+      },
+      "swift_assertions_verified": false,
+      "reason": "SIGKILL at launch. Contemporaneous AMFI messages about missing CMS and CT signature; no attribution to a specific policy."
+    },
+    "runner_unit_tests": {
+      "status": "自动化模拟通过",
+      "passed": 6
+    },
+    "compare": {
+      "status": "环境限制",
+      "exit_code": 137,
+      "completed": false
+    },
+    "upstream": {
+      "origin": "Docs/M240-1.1.6-results.json",
+      "os": "26.5.1",
+      "same_source_digest": "cc684b8a30d17a4952b72dd63515007e25c789fdd5c03946f844112d4d8294a9",
+      "summary": {
+        "PASS": 8,
+        "FAIL": 0,
+        "TIMEOUT": 0,
+        "SKIP": 6,
+        "UNVERIFIED": 6
+      },
+      "rerun_on_A": false
+    },
+    "numerical_model_status": "自动化模拟通过",
+    "numerical_model": {
+      "scope": "Python numerical model only. Outputs are wire pixel amounts, not HID measurements, detents, browser events or CSS distances.",
+      "commit": "a0a9d5416fa661f59a12df145f507a8c0dfa7f00",
+      "isolated": {
+        "legacy": {
+          "single": 12,
+          "five_100ms": 60,
+          "ten_15ms": 120,
+          "trace_15ms": [
+            12,
+            12,
+            12,
+            12,
+            12,
+            12,
+            12,
+            12,
+            12,
+            12
+          ],
+          "fast_per_count_div_single": 1.0,
+          "max_after_ramp": 12,
+          "reverse_trace": [
+            12,
+            12,
+            12,
+            12,
+            12,
+            -12,
+            -12,
+            12
+          ]
+        },
+        "slow": {
+          "single": 24,
+          "five_100ms": 165,
+          "ten_15ms": 744,
+          "trace_15ms": [
+            24,
+            42,
+            60,
+            78,
+            90,
+            90,
+            90,
+            90,
+            90,
+            90
+          ],
+          "fast_per_count_div_single": 3.1,
+          "max_after_ramp": 90,
+          "reverse_trace": [
+            24,
+            42,
+            60,
+            78,
+            90,
+            -24,
+            -42,
+            24
+          ]
+        },
+        "normal": {
+          "single": 32,
+          "five_100ms": 220,
+          "ten_15ms": 992,
+          "trace_15ms": [
+            32,
+            56,
+            80,
+            104,
+            120,
+            120,
+            120,
+            120,
+            120,
+            120
+          ],
+          "fast_per_count_div_single": 3.1,
+          "max_after_ramp": 120,
+          "reverse_trace": [
+            32,
+            56,
+            80,
+            104,
+            120,
+            -32,
+            -56,
+            32
+          ]
+        },
+        "fast": {
+          "single": 40,
+          "five_100ms": 275,
+          "ten_15ms": 1240,
+          "trace_15ms": [
+            40,
+            70,
+            100,
+            130,
+            150,
+            150,
+            150,
+            150,
+            150,
+            150
+          ],
+          "fast_per_count_div_single": 3.1,
+          "max_after_ramp": 150,
+          "reverse_trace": [
+            40,
+            70,
+            100,
+            130,
+            150,
+            -40,
+            -70,
+            40
+          ]
+        }
+      },
+      "normal_10_by_ms": {
+        "250": 320,
+        "160": 320,
+        "120": 380,
+        "100": 456,
+        "80": 558,
+        "60": 679,
+        "40": 814,
+        "25": 922,
+        "15": 992,
+        "10": 992
+      },
+      "published_reference_matches": 10,
+      "clock_10_normal_by_ms": {
+        "0.0": 320,
+        "1.999": 320,
+        "2.0": 992,
+        "2.001": 992,
+        "159.999": 320,
+        "160.0": 320,
+        "160.001": 320
+      },
+      "starts_15ms_normal": {
+        "1": {
+          "first_packet": 32,
+          "split": 32
+        },
+        "2": {
+          "first_packet": 64,
+          "split": 88
+        },
+        "3": {
+          "first_packet": 96,
+          "split": 168
+        },
+        "4": {
+          "first_packet": 128,
+          "split": 272
+        },
+        "5": {
+          "first_packet": 160,
+          "split": 392
+        },
+        "10": {
+          "first_packet": 320,
+          "split": 992
+        }
+      },
+      "combined_after_single_anchor_normal_excluding_anchor": [
+        {
+          "count": 2,
+          "nominal_period_ms": 40,
+          "packet_gap_ms": 80.0,
+          "split_trace": [
+            56,
+            80
+          ],
+          "split_px": 136,
+          "grouped_px": 136,
+          "grouped_change_pct": 0.0
+        },
+        {
+          "count": 2,
+          "nominal_period_ms": 80,
+          "packet_gap_ms": 160.0,
+          "split_trace": [
+            56,
+            59
+          ],
+          "split_px": 115,
+          "grouped_px": 64,
+          "grouped_change_pct": -44.3478
+        },
+        {
+          "count": 3,
+          "nominal_period_ms": 54,
+          "packet_gap_ms": 162.0,
+          "split_trace": [
+            56,
+            79,
+            79
+          ],
+          "split_px": 214,
+          "grouped_px": 96,
+          "grouped_change_pct": -55.1402
+        },
+        {
+          "count": 4,
+          "nominal_period_ms": 39.99975,
+          "packet_gap_ms": 159.999,
+          "split_trace": [
+            56,
+            80,
+            92,
+            93
+          ],
+          "split_px": 321,
+          "grouped_px": 321,
+          "grouped_change_pct": 0.0
+        },
+        {
+          "count": 4,
+          "nominal_period_ms": 40,
+          "packet_gap_ms": 160.0,
+          "split_trace": [
+            56,
+            80,
+            92,
+            93
+          ],
+          "split_px": 321,
+          "grouped_px": 128,
+          "grouped_change_pct": -60.1246
+        },
+        {
+          "count": 4,
+          "nominal_period_ms": 40.00025,
+          "packet_gap_ms": 160.001,
+          "split_trace": [
+            56,
+            80,
+            92,
+            93
+          ],
+          "split_px": 321,
+          "grouped_px": 128,
+          "grouped_change_pct": -60.1246
+        },
+        {
+          "count": 4,
+          "nominal_period_ms": 15,
+          "packet_gap_ms": 60.0,
+          "split_trace": [
+            56,
+            80,
+            104,
+            120
+          ],
+          "split_px": 360,
+          "grouped_px": 360,
+          "grouped_change_pct": 0.0
+        },
+        {
+          "count": 5,
+          "nominal_period_ms": 15,
+          "packet_gap_ms": 75.0,
+          "split_trace": [
+            56,
+            80,
+            104,
+            120,
+            120
+          ],
+          "split_px": 480,
+          "grouped_px": 392,
+          "grouped_change_pct": -18.3333
+        },
+        {
+          "count": 10,
+          "nominal_period_ms": 15,
+          "packet_gap_ms": 150.0,
+          "split_trace": [
+            56,
+            80,
+            104,
+            120,
+            120,
+            120,
+            120,
+            120,
+            120,
+            120
+          ],
+          "split_px": 1080,
+          "grouped_px": 552,
+          "grouped_change_pct": -48.8889
+        }
+      ],
+      "merged_matches_below_160ms": 540,
+      "signed_pairs": 65536,
+      "positive_128_after_fast": {
+        "legacy": 1536,
+        "slow": 3336,
+        "normal": 4448,
+        "fast": 5560
+      },
+      "ctrl_option_or_cmd_at_positions_6_7": [
+        32,
+        56,
+        80,
+        104,
+        120,
+        12,
+        12,
+        32,
+        56
+      ]
+    }
+  },
+  "not_verified_on_hardware": [
+    "A/B browser distances and modifiers",
+    "reported detents vs HID counts",
+    "50 round trips",
+    "single visible pointer",
+    "selection color or keyboard focus",
+    "10 = 2 + 8 on hardware",
+    "all speed and direction changes",
+    "Esc, trackpad and Caps Lock",
+    "buttons, drags, keyboard shortcuts",
+    "Mission Control, sleep, hotplug",
+    "long-duration idle recovery",
+    "report loss or duplication"
+  ],
+  "issues": {
+    "P0": [],
+    "P1": [],
+    "P2": [
+      "Merged reports at the 160 ms boundary (synthetic sensitivity only)",
+      "No wheel-specific latency or loss observability",
+      "Synchronous keychain read during startup can block the main thread (pre-existing path)"
+    ]
+  },
+  "recommendation": "Keep normal; eligible for further 1.2.0 candidate evaluation, not an unconditional merge. No required wheel-curve redesign for 1.1.7."
+}
