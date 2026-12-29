@@ -93,6 +93,51 @@ struct M240MenuTests {
         click("M240 B 自然滚动")
         let reopened = M240Controller(defaults: defaults)
         precondition(!reopened.adaptiveMotion)
+        func speedMenu() -> NSMenu { menu.item(withTitle: "滚轮速度")!.submenu! }
+        func selectSpeed(_ title: String) {
+            let entry = speedMenu().item(withTitle: title)!
+            precondition(entry.isEnabled && entry.target === branch)
+            _ = branch.perform(entry.action!, with: entry)
+            update()
+        }
+        func checkSpeed(_ title: String, _ value: M240WheelSpeed, _ factor: CGFloat) {
+            let selected = speedMenu().items.filter { $0.state == .on }
+            precondition(selected.map(\.title) == [title])
+            precondition(reopened.wheelSpeed == value && reopened.wheelSpeed.factor == factor)
+            precondition(!reopened.adaptiveMotion && reopened.reverseWheel)
+        }
+        precondition(reopened.adaptiveWheel && menu.item(withTitle: "自适应滚轮速度")?.state == .on)
+        checkSpeed("适中", .normal, 1)
+        selectSpeed("较慢")
+        checkSpeed("较慢", .slow, 0.75)
+        selectSpeed("较快")
+        checkSpeed("较快", .fast, 1.25)
+        let stale = speedMenu().item(withTitle: "较慢")!
+        click("自适应滚轮速度")
+        update()
+        precondition(!reopened.adaptiveWheel && menu.item(withTitle: "自适应滚轮速度")?.state == .off)
+        precondition(menu.item(withTitle: "滚轮速度")?.isEnabled == false)
+        precondition(speedMenu().items.filter { !$0.isSeparatorItem }.allSatisfy { !$0.isEnabled })
+        _ = branch.perform(stale.action!, with: stale)
+        checkSpeed("较快", .fast, 1.25)
+        click("自适应滚轮速度")
+        update()
+        precondition(reopened.adaptiveWheel && menu.item(withTitle: "滚轮速度")?.isEnabled == true)
+        checkSpeed("较快", .fast, 1.25)
+        desk.scene = .home
+        _ = branch.perform(stale.action!, with: stale)
+        click("自适应滚轮速度")
+        desk.scene = .live
+        precondition(reopened.adaptiveWheel && reopened.wheelSpeed == .fast)
+        selectSpeed("恢复默认")
+        checkSpeed("适中", .normal, 1)
+        selectSpeed("较慢")
+        selectSpeed("适中")
+        checkSpeed("适中", .normal, 1)
+        defaults.set("unknown", forKey: "m240WheelSpeed")
+        precondition(reopened.wheelSpeed == .normal)
+        precondition(branch.testRequests == 2 && branch.testSettings == 1 && !controller.active && !controller.isReady)
+        print("PASS: separate adaptive wheel preferences, three speeds, stale selections, legacy toggle and reset")
         click("自适应鼠标速度")
         precondition(reopened.adaptiveMotion)
         precondition(reopened.enabled && reopened.reverseWheel && !reopened.active && !reopened.isReady)

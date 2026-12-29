@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>TwinDesk · 滚轮对照</title>
+<style>
+:root{color-scheme:dark;--mint:#7df1d1;--soft:#bac8dc;--line:#344257}
+*{box-sizing:border-box}
+body{margin:0;background:#10141b;color:#f2f5fa;font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:820px;margin:auto;padding:28px 20px}
+header,nav,.stats{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,nav{justify-content:space-between}
+h1{font-size:24px;margin:0}span,strong,output{color:var(--mint)}
+p,small,label{color:var(--soft)}small{font-size:13px}
+button,select{font:inherit;color:inherit;background:#191f29;border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover,select:hover{border-color:var(--mint)}
+#track{height:clamp(142px,28vh,310px);overflow-y:scroll;overscroll-behavior:contain;scroll-behavior:auto;overflow-anchor:none;margin:16px 0;border-radius:12px;border:1px solid #547989;background:#15222c}
+#ruler{height:200000px;background:repeating-linear-gradient(#7df1d1 0 2px,transparent 2px 100px),repeating-linear-gradient(#304558 0 1px,transparent 1px 20px);background-size:36% 100%,100% 100%;background-repeat:no-repeat}
+.stats{margin:14px 0;border-block:1px solid var(--line);padding:12px 0}
+.stats div{flex:1;min-width:128px}b{display:block;font-size:22px}output[data-bad]{color:#ffd19e}
+</style>
+<main>
+  <header><h1><span>TwinDesk</span>　滚轮对照</h1><small>1.1.6 · LOGI M240 B</small></header>
+  <p>两台 Mac 用相同浏览器、相同缩放打开本页。先在 A 本地测试，再用同一只鼠标控制 B 测试。把指针放在刻度区，按所选方式向同一方向滚动。每轮停手，等结果显示后再开始。</p>
+  <nav>
+    <label>每轮手动滚动　<select id="mode"><option>慢滚 1 格</option><option>快速连滚 10 格</option></select></label>
+    <button id="reset">清空两组并回到中间</button>
+  </nav>
+  <div id="track" role="region" aria-label="滚轮测试刻度区"><div id="ruler"></div></div>
+  <output id="status" aria-live="polite"></output>
+  <div class="stats">
+    <div><small>本轮实际滚动</small><b id="distance">—</b></div>
+    <div><small>wheel 事件数</small><b id="count">—</b></div>
+    <div><small>事件单位 · deltaMode</small><b id="units">—</b></div>
+  </div>
+  <strong>最近 5 轮有效距离的中位数</strong>
+  <p>慢滚 1 格　<bdi id="single">—</bdi>　　 快速连滚 10 格　<bdi id="fast">—</bdi></p>
+  <small>对照两台 Mac 同组的中位数，越接近越好。距离取实际 scrollTop 变化量的绝对值，单位为 CSS 像素。浏览器会合并或拆分事件，物理格数需手动控制。只用滚轮，避免同时拖动滚动条或使用触控板。本页离线运行，刷新即清空。</small>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const track = byId('track'), mode = byId('mode'), statusLine = byId('status');
+const groups = [[], []];
+const px = value => Math.abs(value).toFixed(1) + ' px';
+let anchor, run, timer;
+
+function reset() {
+  clearTimeout(timer);
+  run = null;
+  mode.disabled = false;
+  track.scrollTop = (track.scrollHeight - track.clientHeight) / 2;
+  anchor = track.scrollTop;
+  groups.forEach(group => group.length = 0);
+  for (const id of ['distance','count','units','single','fast']) byId(id).textContent = '—';
+  statusLine.removeAttribute('data-bad');
+  statusLine.textContent = '准备就绪，请在刻度区滚动';
+}
+
+function boundary(y) {
+  return y <= 0 || y >= track.scrollHeight - track.clientHeight;
+}
+
+// A compositor scroll may precede dispatch of the matching passive wheel event.
+// Keep the last settled position until both event streams go quiet.
+function observe(event) {
+  const y = track.scrollTop;
+  if (!run && event.type === 'scroll' && y === anchor) return;
+  if (!run) {
+    run = {last:anchor, edge:boundary(anchor), count:0, units:new Set(), error:''};
+    mode.disabled = true;
+    statusLine.removeAttribute('data-bad');
+    statusLine.textContent = '测量中，停手 0.8 秒后显示结果';
+  }
+  function direction(key, delta) {
+    if (!delta) return;
+    const sign = Math.sign(delta);
+    if (run[key] && run[key] !== sign) run.error = '中途反向';
+    run[key] = sign;
+  }
+  if (event.type === 'wheel') {
+    run.count++;
+    run.units.add(['像素 (0)', '行 (1)', '页 (2)'][event.deltaMode] || '未知');
+    if (event.deltaX) run.error = '含横向滚动';
+    direction('wheelSign', event.deltaY);
+  }
+  direction('scrollSign', y - run.last);
+  run.edge ||= boundary(y);
+  run.last = y;
+  clearTimeout(timer);
+  timer = setTimeout(finish, 800);
+}
+
+function finish() {
+  const sample = run, index = mode.selectedIndex;
+  run = null;
+  mode.disabled = false;
+  const y = track.scrollTop, delta = y - anchor;
+  anchor = y;
+  byId('distance').textContent = (delta > 0 ? '↓ ' : delta < 0 ? '↑ ' : '') + px(delta);
+  byId('count').textContent = sample.count;
+  byId('units').textContent = [...sample.units].join(' / ') || '—';
+  const error = sample.edge || boundary(y) ? '碰到顶部或底部，请回到中间' :
+    sample.error || (!sample.wheelSign ? '未检测到竖向滚轮' : !delta ? '页面没有移动' : '');
+  statusLine.toggleAttribute('data-bad', !!error);
+  statusLine.textContent = error ? '本轮无效 · ' + error : '本轮已计入，可以继续';
+  if (error) return;
+  const group = groups[index];
+  group.push(Math.abs(delta));
+  if (group.length > 5) group.shift();
+  const sorted = [...group].sort((a,b) => a-b);
+  const middle = Math.floor(sorted.length / 2);
+  const median = (sorted[middle] + sorted[sorted.length - 1 - middle]) / 2;
+  byId(index ? 'fast' : 'single').textContent = px(median) + '（' + group.length + '/5）';
+}
+
+byId('reset').addEventListener('click', reset);
+track.addEventListener('wheel', observe, {passive:true});
+track.addEventListener('scroll', observe, {passive:true});
+reset();
+</script>
+</html>

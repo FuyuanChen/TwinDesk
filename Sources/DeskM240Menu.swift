@@ -104,11 +104,36 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         add("自适应鼠标速度", #selector(toggleMotion))
         menu.items.last?.state = controller.adaptiveMotion ? .on : .off
+        add("自适应滚轮速度", #selector(toggleAdaptiveWheel))
+        menu.items.last?.state = controller.adaptiveWheel ? .on : .off
+        appendWheelSpeed(to: menu)
         add("M240 B 自然滚动", #selector(toggleWheel))
         menu.items.last?.state = controller.reverseWheel ? .on : .off
         if controller.metrics == nil {
             add("开启本次测试汇总（仅本机内存）", #selector(enableMetrics))
         }
+    }
+
+    private func appendWheelSpeed(to menu: NSMenu) {
+        let parent = menu.addItem(withTitle: "滚轮速度", action: nil, keyEquivalent: "")
+        let speeds = NSMenu(title: parent.title)
+        speeds.autoenablesItems = false
+        parent.submenu = speeds
+        let enabled = controller.adaptiveWheel
+        let current = controller.wheelSpeed
+        parent.isEnabled = enabled
+        func add(_ title: String, _ speed: M240WheelSpeed, reset: Bool = false) {
+            let item = speeds.addItem(withTitle: title, action: #selector(selectWheelSpeed(_:)), keyEquivalent: "")
+            item.representedObject = speed.rawValue
+            item.target = self
+            item.isEnabled = enabled
+            item.state = !reset && speed == current ? .on : .off
+        }
+        add("较慢", .slow)
+        add("适中", .normal)
+        add("较快", .fast)
+        speeds.addItem(.separator())
+        add("恢复默认", .normal, reset: true)
     }
 
     @objc private func enableMetrics() {
@@ -171,6 +196,19 @@ final class DeskM240Menu: NSObject, NSMenuDelegate {
     @objc private func toggleMotion() {
         guard let desk, canConfigure(desk), controller.enabled else { return }
         controller.adaptiveMotion.toggle()
+    }
+
+    @objc private func toggleAdaptiveWheel() {
+        guard let desk, canConfigure(desk), controller.enabled,
+              desk.backgroundEnabled, desk.backgroundPermission else { return }
+        controller.adaptiveWheel.toggle()
+    }
+
+    @objc private func selectWheelSpeed(_ item: NSMenuItem) {
+        guard let desk, canConfigure(desk), controller.enabled, controller.adaptiveWheel,
+              desk.backgroundEnabled, desk.backgroundPermission,
+              let value = item.representedObject as? String, let speed = M240WheelSpeed(rawValue: value) else { return }
+        controller.wheelSpeed = speed
     }
 
     @objc private func toggleWheel() {

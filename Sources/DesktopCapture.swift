@@ -452,6 +452,7 @@ final class DesktopCapture: NSObject, NSWindowDelegate {
                                now: ProcessInfo.processInfo.systemUptime, side: side,
                                doubleClickInterval: NSEvent.doubleClickInterval, entry: landing)
         if adaptive { stream?.followSpeed(profile.forStroke(calibration)) }
+        if exclusive && m240.adaptiveWheel { stream?.followWheelSpeed(factor: m240.wheelSpeed.factor) }
         changed(true)
         let flags = NSEvent.ModifierFlags(rawValue: UInt(CGEventSource.flagsState(.combinedSessionState).rawValue))
         emit(stream?.begin(capsLock.begin(flags)) ?? [])

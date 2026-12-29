@@ -135,6 +135,57 @@ enum DesktopEntry {
     case edge(overflow: CGFloat, remainingY: CGFloat, gain: CGFloat)
 }
 
+// The exclusive mouse reports wheel counts, not AppKit scrolling deltas.
+// Track only the current stroke, with no delayed events or momentum.
+private struct M240Wheel {
+    private static let base: CGFloat = 32
+    let factor: CGFloat
+    private var last: (time: TimeInterval, direction: Int)?
+    private var interval: TimeInterval?
+    private var step = Self.base
+
+    init(factor: CGFloat) { self.factor = factor }
+
+    mutating func pixels(_ counts: Int, at time: TimeInterval?) -> CGFloat {
+        let direction = counts.signum()
+        let ticks = abs(counts)
+        defer { last = time.map { ($0, direction) } }
+        // Independently rounded uptimes can straddle an exact deadline
+        // by one representable step, even within a single stroke.
+        guard let time, let last, last.direction == direction,
+              time >= last.time, time.nextUp < last.time + 0.160 else {
+            interval = nil
+            step = Self.base
+            return CGFloat(counts) * step * factor
+        }
+
+        // Use the worker clock. A main-queue stall can deliver an entire
+        // stroke at once. Bunched callbacks alone don't prove higher speed.
+        let gap = time - last.time
+        var total = CGFloat(ticks) * Self.base
+        let accelerated = min(ticks, 4)
+        if time.nextUp >= last.time + 0.002 {
+            let period = gap / Double(ticks)
+            // A multi-count report has no intermediate clock. Assume even
+            // spacing and integrate the ramp once per count, still producing
+            // a single scroll. Bound the amplified portion of outlier reports.
+            for _ in 0..<accelerated {
+                // Average adjacent intervals to damp alternating Bluetooth
+                // jitter. Limit smoothing when deliberately slowing down.
+                let filtered = interval.map { max(period - 0.018, (period + $0) / 2) } ?? period
+                interval = period
+                let pace = min(1, max(0, (0.160 - filtered) / 0.145))
+                let target = Self.base + 88 * CGFloat(pace * pace)
+                step = min(step + 24, target)
+                total += step - Self.base
+            }
+        } else {
+            total += CGFloat(accelerated) * (step - Self.base)
+        }
+        return CGFloat(direction) * total * factor
+    }
+}
+
 // AppKit and the exclusive mouse share the same receiver coordinates and
 // event order. Keep fractional motion and flush before clicks and keys.
 struct DesktopStream {
@@ -144,6 +195,7 @@ struct DesktopStream {
     private let side: DesktopSide
     private(set) var gain: CGFloat
     private var motion: M240Motion?
+    private var adaptiveWheel: M240Wheel?
     private let doubleClickInterval: TimeInterval
     private var x: CGFloat
     private var y: CGFloat
@@ -184,6 +236,10 @@ struct DesktopStream {
 
     mutating func followSpeed(_ profile: M240SpeedProfile) {
         motion = M240Motion(profile, entryTime: entryTime)
+    }
+
+    mutating func followWheelSpeed(factor: CGFloat) {
+        adaptiveWheel = M240Wheel(factor: factor)
     }
     private var scrollX: CGFloat = 0
     private var scrollY: CGFloat = 0
@@ -357,7 +413,19 @@ struct DesktopStream {
                 }
             }
         }
-        if wheel != 0 { scroll(dx: 0, dy: CGFloat(wheel) * Self.wheelStep, into: &frames) }
+        if wheel != 0 {
+            // Keep zoom and other modified wheel shortcuts at the legacy
+            // step, and never carry a burst through a modified gesture.
+            let shortcut = modifiers & NSEvent.ModifierFlags([.control, .option, .command]).desktopBits != 0
+            let dy: CGFloat
+            if shortcut {
+                if let factor = adaptiveWheel?.factor { adaptiveWheel = M240Wheel(factor: factor) }
+                dy = CGFloat(wheel) * Self.wheelStep
+            } else {
+                dy = adaptiveWheel?.pixels(wheel, at: trusted ? sample : nil) ?? CGFloat(wheel) * Self.wheelStep
+            }
+            scroll(dx: 0, dy: dy, into: &frames)
+        }
         if closed { frames.append(.leave) }
         return frames
     }

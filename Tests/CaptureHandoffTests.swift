@@ -227,7 +227,16 @@ final class DesktopEdgeWatcher {
         if mode == "adaptiveBurst" || mode == "linearBurst" || mode == "delayedEdge" {
             precondition(controller.adaptiveMotion)
             if mode == "linearBurst" { controller.adaptiveMotion = false }
+            // Preserve the original fixed 12-pixel flush markers.
+            controller.adaptiveWheel = false
             controller.reverseWheel = false
+        } else if mode == "wheelBurst" {
+            precondition(controller.adaptiveWheel && controller.wheelSpeed == .normal)
+            controller.reverseWheel = side == .left
+            if side == .left {
+                controller.adaptiveMotion = false
+                controller.wheelSpeed = .slow
+            }
         }
         let stats = M240Metrics()
         controller.metrics = stats
@@ -343,6 +352,14 @@ final class DesktopEdgeWatcher {
         precondition(Device.currentPanel == nil && Device.position == entry && Device.pins.isEmpty)
         precondition(!Device.quartzHide && Device.temporaryHide)
         switch mode {
+        case "wheelBurst":
+            waitFor(session.frames.count >= 7 || !capture.engaged)
+            let deltas: [Int16] = isLeft ? [-24, -42, -60, -78, -90, 24] : [32, 56, 80, 104, 120, -32]
+            precondition(session.frames == [.desktop(.move(isLeft ? 1419 : 20, 450))] +
+                deltas.map { Frame.desktop(.scroll($0, 0)) })
+            precondition(capture.engaged && Device.position == entry && Device.temporaryHide)
+            precondition(stats.adaptiveReports == 0 && stats.fixedReports == 0)
+            Device.tap?.finish(.returnLocal)
         case "corner":
             precondition(session.receiverPosition == CGPoint(x: 1431, y: 8))
             Device.tap?.finish(.returnLocal)
@@ -431,13 +448,13 @@ final class DesktopEdgeWatcher {
         if mode != "unplug" { precondition(failures.isEmpty) }
         let expected: [String: M240Metrics.Return] = ["escape": .escape, "trackpad": .pointer,
             "adaptiveBurst": .escape, "linearBurst": .escape, "delayedEdge": .escape, "corner": .escape,
-            "drift": .drift, "unplug": .worker, "settings": .configuration]
+            "drift": .drift, "unplug": .worker, "settings": .configuration, "wheelBurst": .escape]
         precondition(stats.returns == [expected[mode] ?? .edge: 1])
         precondition(stats.grants == 1 && stats.starts == 1 && stats.grantTimes.reduce(0, +) == 1)
         precondition(stats.suppressed == (mode == "tailInputs" ? 2 : 0))
         if mode == "corner" {
             precondition(stats.firstReports == 0 && stats.estimates[.unit] == 1 && stats.manualStarts == 0)
-        } else if mode == "adaptiveBurst" || mode == "linearBurst" || mode == "delayedEdge" {
+        } else if mode == "adaptiveBurst" || mode == "linearBurst" || mode == "delayedEdge" || mode == "wheelBurst" {
             precondition(stats.firstReports == 1 && stats.manualGrants == 1 && stats.manualStarts == 1)
             precondition(stats.estimates.isEmpty && Device.tap == nil)
         } else if expected[mode] == nil {
@@ -479,6 +496,8 @@ final class DesktopEdgeWatcher {
             m240(.right, mode: "adaptiveBurst")
             m240(.right, mode: "linearBurst")
             print("PASS: queued 125 Hz M240 reports over real IPC, adaptive and linear travel, wheel order and Esc return")
+            for side in [DesktopSide.left, .right] { m240(side, mode: "wheelBurst") }
+            print("PASS: worker wheel bursts use sample time, defaults, natural reversal and independent speed without moving A")
             for side: DesktopSide in [.left, .right] {
                 let outer = box.offsetBy(dx: side == .left ? -box.width : box.width, dy: 0)
                 Device.simulated = [CaptureScreen(id: 123, frame: box, bounds: box),

@@ -3,13 +3,14 @@
 # asserts the corrected outcomes for ambiguous clocks, clipping and reentry.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+v115=633d3bde2302a46dde91bc5958897e813c85101c
 baseline=5fd8c7d942846badb1eb99615f041025abf98bba
 adaptive=7e0f24a898673c77fd7a71ae439b5497a49f88d8
 previous=ef493baf874c1e2f8f1cbb37b291abf4f5676447
 old=bce3fddd6b3a2be817885f7f4a3f19b0504e377f
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/TwinDeskContinuity.XXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
-for rev in "$old" "$previous" "$adaptive" "$baseline"; do
+for rev in "$old" "$previous" "$adaptive" "$baseline" "$v115"; do
     mkdir "$scratch/$rev"
     git archive "$rev" Sources Tests/M240SimulatedDevice.swift | tar -x -C "$scratch/$rev"
 done
@@ -27,13 +28,24 @@ compare_build old "$scratch/$old/Sources"
 compare_build previous "$scratch/$previous/Sources" "$scratch/$previous/Sources/DesktopM240Metrics.swift"
 compare_build adaptive "$scratch/$adaptive/Sources" -D ADAPTIVE "$scratch/$adaptive/Sources"/DesktopM240{Metrics,Motion}.swift
 compare_build baseline "$scratch/$baseline/Sources" -D ADAPTIVE -D ORDERED_CORNERS "$scratch/$baseline/Sources"/DesktopM240{Metrics,Motion}.swift
-compare_build current Sources -D ADAPTIVE -D ORDERED_CORNERS Sources/DesktopM240{Metrics,Motion}.swift
+compare_build v115 "$scratch/$v115/Sources" -D ADAPTIVE -D ORDERED_CORNERS "$scratch/$v115/Sources"/DesktopM240{Metrics,Motion}.swift
+compare_build current Sources -D ADAPTIVE -D ADAPTIVE_WHEEL -D ORDERED_CORNERS Sources/DesktopM240{Metrics,Motion}.swift
+cmp "$scratch/v115.bin" "$scratch/current.bin"
 cmp "$scratch/baseline.bin" "$scratch/current.bin"
 cmp "$scratch/adaptive.bin" "$scratch/current.bin"
 cmp "$scratch/previous.bin" "$scratch/current.bin"
 cmp "$scratch/old.bin" "$scratch/current.bin"
-echo "PASS: 10000 aligned trajectories match 1.1.1 through 1.1.4, including first/next frames, gain and return position"
+echo "PASS: 10000 aligned trajectories match 1.1.1 through 1.1.5, including first/next frames, gain and return position"
 shasum -a 256 "$scratch/current.bin" | cut -d ' ' -f 1
+"$scratch/v115" --mixed > "$scratch/v115.mixed"
+"$scratch/current" --mixed > "$scratch/current.mixed"
+test -s "$scratch/v115.mixed"
+cmp "$scratch/v115.mixed" "$scratch/current.mixed"
+"$scratch/v115" --mixed --normalize > "$scratch/v115.sign"
+"$scratch/current" --mixed --normalize --accelerate > "$scratch/current.sign"
+test -s "$scratch/v115.sign"
+cmp "$scratch/v115.sign" "$scratch/current.sign"
+echo "PASS: 4096 mixed strokes, identical legacy frames and only wheel magnitude changes with acceleration"
 echo "1.1.2 · 125 Hz · receiver sink"
 "$scratch/previous" --fine
 echo "1.1.3 · 125 Hz · receiver sink"
@@ -41,16 +53,24 @@ echo "1.1.3 · 125 Hz · receiver sink"
 echo "1.1.4 · 125 Hz · receiver sink"
 "$scratch/baseline" --fine --metrics "$scratch/baseline.steps" | tee "$scratch/baseline.txt"
 cmp "$scratch/adaptive.txt" "$scratch/baseline.txt"
+echo "1.1.5 · 125 Hz · receiver sink"
+"$scratch/v115" --fine --metrics "$scratch/v115.steps" | tee "$scratch/v115.txt"
 echo "candidate · 125 Hz · receiver sink"
-"$scratch/current" --fine --metrics "$scratch/current.steps"
+"$scratch/current" --fine --metrics "$scratch/current.steps" | tee "$scratch/current.txt"
+cmp "$scratch/v115.txt" "$scratch/current.txt"
+cmp "$scratch/v115.steps" "$scratch/current.steps"
 "$scratch/adaptive" --continuous > "$scratch/adaptive.trace"
 "$scratch/baseline" --continuous --metrics "$scratch/baseline.rows" > "$scratch/baseline.trace"
 test -s "$scratch/baseline.trace"
 cmp "$scratch/adaptive.trace" "$scratch/baseline.trace"
 echo "PASS: 1.1.3 and 1.1.4 match byte for byte on fine summaries and continuous traces"
 shasum -a 256 "$scratch/baseline.trace" | cut -d ' ' -f 1
+"$scratch/v115" --continuous --metrics "$scratch/v115.rows" > "$scratch/v115.trace"
 "$scratch/current" --continuous --metrics "$scratch/current.rows" > "$scratch/current.trace"
 test -s "$scratch/current.trace"
+cmp "$scratch/v115.trace" "$scratch/current.trace"
+cmp "$scratch/v115.rows" "$scratch/current.rows"
+echo "PASS: candidate matches 1.1.5 byte for byte on fine steps, continuous traces, gains and positions"
 python3 -I -B - "$scratch" <<'PY'
 import struct, sys
 from itertools import accumulate

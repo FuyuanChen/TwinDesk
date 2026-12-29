@@ -20,6 +20,61 @@ import AppKit
     }
 
     #if ADAPTIVE
+    // Simultaneous scrolling, variable pointer speed, dragging and edge return.
+    static func mixed() {
+        let accelerate = CommandLine.arguments.contains("--accelerate")
+        let normalize = CommandLine.arguments.contains("--normalize")
+        var trace = Data(), wheel = 0, motions = 0, holds = 0, seed: UInt64 = 116028
+        func next(_ n: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int(seed >> 32) % n
+        }
+        func collect(_ frames: [Frame]) {
+            for frame in frames {
+                if case .desktop(.scroll(let y, let x)) = frame {
+                    precondition(y != 0 && x == 0)
+                    wheel += 1
+                    // Compare every legacy byte. For the accelerated trace
+                    // only magnitude may differ, preserving sign and order.
+                    if accelerate { precondition(abs(y) >= 24) }
+                    trace.append(normalize ? Frame.desktop(.scroll(y.signum(), 0)).data : frame.data)
+                } else {
+                    if case .desktop(.move) = frame { motions += 1 }
+                    if case .desktop(.button) = frame { holds += 1 }
+                    trace.append(frame.data)
+                }
+            }
+        }
+        for i in 0..<4096 {
+            let sign = i % 2 == 0 ? 1 : -1
+            let side: DesktopSide = sign == 1 ? .right : .left
+            var stream = DesktopStream(size: CGSize(width: 1440, height: 901), verticalFraction: 0.5,
+                now: 1, side: side, entry: .edge(overflow: 80, remainingY: 0, gain: CGFloat(next(5) + 1) / 2))
+            if i % 4 < 2 { stream.followSpeed(M240SpeedProfile()) }
+            #if ADAPTIVE_WHEEL
+            if accelerate { stream.followWheelSpeed(factor: [0.75, 1, 1.25][i % 3]) }
+            #endif
+            collect(stream.begin([]))
+            var sample = 1.0
+            for j in 0..<64 {
+                sample += Double(2 + next(15)) / 1000
+                let held = (j >= 10 && j < 28) || (j >= 40 && j < 58)
+                let count = next(3) == 0 ? 0 : (next(5) == 0 ? -1 : 1) * (1 + next(2))
+                collect(stream.handleM240(dx: sign * (next(6) - 1), dy: next(13) - 6,
+                    buttons: held ? 1 : 0, wheel: count, now: sample))
+                precondition(!stream.closed)
+                withUnsafeBytes(of: Double(stream.gain).bitPattern.littleEndian) { trace.append(contentsOf: $0) }
+            }
+            collect(stream.handleM240(dx: -sign * 2047, dy: 7, buttons: 0, wheel: 1, now: sample + 0.01))
+            precondition(stream.closed)
+            for value in [stream.verticalFraction, stream.returnOverflow!, stream.gain] {
+                withUnsafeBytes(of: Double(value).bitPattern.littleEndian) { trace.append(contentsOf: $0) }
+            }
+        }
+        precondition(wheel == 178562 && motions == 256196 && holds == 16384)
+        FileHandle.standardOutput.write(trace)
+    }
+
     // Independent from the short entry/return test. Compare the wire stream
     // and gain at every report on uninterrupted strokes, including reversals,
     // fast and slow motion, and both cold and calibrated speed curves.
@@ -164,6 +219,7 @@ import AppKit
 
     static func main() throws {
         #if ADAPTIVE
+        if CommandLine.arguments.contains("--mixed") { return mixed() }
         if CommandLine.arguments.contains("--continuous") { return try continuous() }
         #endif
         if CommandLine.arguments.contains("--fine") { return try fineMotion() }

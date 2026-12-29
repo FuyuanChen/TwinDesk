@@ -83,7 +83,7 @@ final class M240Device {
         if mode == "refuse" { return false }
         if mode == "stuckOpen" { signal(SIGTERM, SIG_IGN); raise(SIGSTOP) }
         let speedBurst = mode == "adaptiveBurst" || mode == "linearBurst"
-        let delay = (speedBurst || mode == "delayedEdge") ? 0.120 : (mode == "timedBurst" ? 0.040 : 0.006)
+        let delay = (speedBurst || mode == "delayedEdge" || mode == "wheelBurst") ? 0.120 : (mode == "timedBurst" ? 0.040 : 0.006)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard self?.valid == true else { return }
             if let (scenario, sign) = M240Hardware.reentry {
@@ -110,6 +110,12 @@ final class M240Device {
                 return
             }
             switch mode {
+            case "wheelBurst":
+                let end = ProcessInfo.processInfo.systemUptime
+                for (index, count) in [1, 1, 1, 1, 1, -1].enumerated() {
+                    deliver(M240Report(dx: 0, dy: 0, buttons: 0, wheel: count),
+                            end - Double(5 - index) * 0.010)
+                }
             case "adaptiveBurst", "linearBurst":
                 // Drain 14 queued 125 Hz reports in one turn. A final wheel
                 // event forces the last movement out ahead of a known marker.

@@ -155,6 +155,17 @@ struct M240LinkTests {
         return frames
     }
 
+    static func wheelStroke() -> [Frame] {
+        var s = DesktopStream(size: size, verticalFraction: 0.5, now: 1)
+        s.followWheelSpeed(factor: 1)
+        var frames = s.begin([])
+        for (i, n) in [1, 1, 1, 1, 1, -1].enumerated() {
+            frames += s.handleM240(dx: 0, dy: 0, buttons: 0, wheel: n,
+                                   now: 1.20, sampledAt: 1.01 + Double(i) * 0.010)
+        }
+        return frames + [.leave]
+    }
+
     static func fail(_ reason: String) -> Never {
         print("FAIL: M240 loopback " + reason)
         exit(1)
@@ -178,6 +189,9 @@ struct M240LinkTests {
         var sawAdaptive = false
         frames += backlog()
         var sawBacklog = false
+        let nextBatch = frames.count
+        frames += wheelStroke()
+        var sawWheel = false
         // Final entry ends without a leave, button-up, key-up or modifier release.
         var stream = DesktopStream(size: size, verticalFraction: 0.5, now: 0)
         frames += stream.begin(.shift)
@@ -194,7 +208,7 @@ struct M240LinkTests {
             case .pairing: break
             case .active:
                 guard approved, a.desktopSize == size else { fail("sender approval") }
-                for frame in frames { a.send(frame) }
+                for frame in frames[..<nextBatch] { a.send(frame) }
             case .closed(let reason):
                 guard a.userStopped && received == frames.count else { fail(reason) }
                 senderClosed = true
@@ -234,13 +248,23 @@ struct M240LinkTests {
                         precondition(events.prefix(3).map { $0.location.x } == [1399, 1397, 1395])
                         precondition(events.suffix(5).allSatisfy { $0.getIntegerValueField(.mouseEventDeltaX) == -1 })
                         sawAdaptive = true
-                    } else {
+                    } else if !sawBacklog {
                         precondition(!sawBacklog)
                         precondition(events.map(\.type) == [.mouseMoved, .leftMouseDown, .leftMouseUp,
                             .leftMouseDown, .leftMouseUp, .mouseMoved, .mouseMoved])
                         precondition(events[1...4].allSatisfy { $0.getIntegerValueField(.mouseEventClickState) == 1 })
                         precondition(events.suffix(2).map { $0.location.x } == [1437, 1439])
                         sawBacklog = true
+                        // Keep the existing pending-frame limit intact.
+                        precondition(received == nextBatch)
+                        for f in frames[nextBatch...] { a.send(f) }
+                    } else {
+                        precondition(!sawWheel && events.count == 7 && events[0].type == .mouseMoved)
+                        let scrolls = events.dropFirst()
+                        precondition(scrolls.allSatisfy { $0.type == .scrollWheel && $0.location == events[0].location })
+                        precondition(scrolls.map { $0.getIntegerValueField(.scrollWheelEventPointDeltaAxis1) }
+                                     == [32, 56, 80, 104, 120, -32])
+                        sawWheel = true
                     }
                     events.removeAll()
                 default: fail("unexpected frame")
@@ -250,6 +274,7 @@ struct M240LinkTests {
                     precondition(leaves == 2)
                     precondition(sawAdaptive)
                     precondition(sawBacklog)
+                    precondition(sawWheel)
                     precondition(events.map(\.type) == [.mouseMoved, .flagsChanged, .otherMouseDown, .keyDown])
                     precondition(events[2...3].allSatisfy { $0.flags == .maskShift })
                     a.disconnect()
@@ -265,6 +290,7 @@ struct M240LinkTests {
                 precondition(events[6].flags == [])
                 print("PASS: backlogged clicks stay single and a paused exact touch stays on B until the next push")
                 print("PASS: M240 adaptive fast entry and fine corrections applied by the loopback receiver")
+                print("PASS: accelerated and reversed wheel deltas reach the same location over loopback")
                 print("PASS: M240 Esc cleanup, same-link reentry and bidirectional 2+8 natural first frames")
                 print("PASS: M240 loopback, drag, wheel, right-click, Command-C, both 2+8 returns and disconnect release")
                 exit(0)

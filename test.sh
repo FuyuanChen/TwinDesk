@@ -34,6 +34,8 @@ compile Sources/{Model,DesktopInput,DesktopM240Motion,DesktopM240Worker,DesktopM
 "$d/m240-travel"
 compile Sources/{Model,DesktopInput,DesktopM240Motion}.swift Tests/M240MotionTests.swift -o "$d/m240-motion"
 "$d/m240-motion"
+compile Sources/{Model,DesktopInput,DesktopM240Motion}.swift Tests/M240WheelTests.swift -o "$d/m240-wheel"
+"$d/m240-wheel"
 compile_capture
 "$d/capture" --m240-only
 compile Sources/USBLink.swift Tests/USBLinkTests.swift -o "$d/usb"

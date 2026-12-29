@@ -2,6 +2,18 @@ import AppKit
 
 enum M240Entry { case ordinary, exclusive, skip }
 
+enum M240WheelSpeed: String {
+    case slow, normal, fast
+
+    var factor: CGFloat {
+        switch self {
+        case .slow: return 0.75
+        case .normal: return 1
+        case .fast: return 1.25
+        }
+    }
+}
+
 /// Shared by the paired sender links. The normal DesktopCaptureLease already
 /// serializes crossings to either side. A new serial isolates queued reports
 /// from a previous crossing or a different receiver.
@@ -10,6 +22,8 @@ final class M240Controller {
     private let defaults: UserDefaults
     private let enableKey = "m240Experimental1"
     private let wheelKey = "m240NaturalScroll"
+    private let adaptiveWheelKey = "m240AdaptiveWheel"
+    private let wheelSpeedKey = "m240WheelSpeed"
     private let motionKey = "m240AdaptiveMotion"
     private var senders = Set<ObjectIdentifier>()
     private var child: Process?
@@ -72,6 +86,14 @@ final class M240Controller {
     var adaptiveMotion: Bool {
         get { (defaults.object(forKey: motionKey) as? Bool) ?? true }
         set { defaults.set(newValue, forKey: motionKey) }
+    }
+    var adaptiveWheel: Bool {
+        get { (defaults.object(forKey: adaptiveWheelKey) as? Bool) ?? true }
+        set { defaults.set(newValue, forKey: adaptiveWheelKey) }
+    }
+    var wheelSpeed: M240WheelSpeed {
+        get { defaults.string(forKey: wheelSpeedKey).flatMap(M240WheelSpeed.init(rawValue:)) ?? .normal }
+        set { defaults.set(newValue.rawValue, forKey: wheelSpeedKey) }
     }
     var reverseWheel: Bool {
         get {
